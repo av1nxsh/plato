@@ -356,6 +356,16 @@ pub fn run() -> Result<(), Error> {
                             view.children_mut().push(Box::new(interm) as Box<dyn View>);
                         }
                     },
+                    DeviceEvent::Button { code: ButtonCode::Forward, status: ButtonStatus::Released, .. } |
+                    DeviceEvent::Button { code: ButtonCode::Backward, status: ButtonStatus::Released, .. } => {
+                        if tasks.iter().any(|task| task.id == TaskId::PrepareSuspend) {
+                            resume(TaskId::PrepareSuspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                        } else if tasks.iter().any(|task| task.id == TaskId::Suspend) {
+                            resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                        } else {
+                            handle_event(view.as_mut(), &evt, &tx, &mut bus, &mut rq, &mut context);
+                        }
+                    },
                     DeviceEvent::Button { code: ButtonCode::Light, status: ButtonStatus::Pressed, .. } => {
                         tx.send(Event::ToggleFrontlight).ok();
                     },

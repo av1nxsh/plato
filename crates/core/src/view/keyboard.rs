@@ -47,7 +47,10 @@ impl Keyboard {
         let mut children = Vec::new();
         let dpi = CURRENT_DEVICE.dpi;
 
-        let layout = context.keyboard_layouts[&context.settings.keyboard_layout].clone();
+        let layout = context.keyboard_layouts.get(&context.settings.keyboard_layout)
+            .or_else(|| context.keyboard_layouts.values().next())
+            .cloned()
+            .expect("No keyboard layouts loaded");
 
         let mut state = State::default();
 

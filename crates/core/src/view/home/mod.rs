@@ -1600,8 +1600,10 @@ impl View for Home {
                 } else if text == ")" {
                     self.go_to_page(self.pages_count.saturating_sub(1), hub, rq, context);
                 } else if text == "_" {
-                    let index = (context.rng.next_u64() % self.pages_count as u64) as usize;
-                    self.go_to_page(index, hub, rq, context);
+                    if self.pages_count > 0 {
+                        let index = (context.rng.next_u64() % self.pages_count as u64) as usize;
+                        self.go_to_page(index, hub, rq, context);
+                    }
                 } else if let Ok(index) = text.parse::<usize>() {
                     self.go_to_page(index.saturating_sub(1), hub, rq, context);
                 }

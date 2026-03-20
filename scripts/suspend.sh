@@ -10,5 +10,10 @@ sleep 2
 # Synchronize the file system.
 sync
 
+# Enable page turn buttons as wake source.
+for wakeup in /sys/devices/platform/gpio-keys*/power/wakeup; do
+    [ -e "$wakeup" ] && echo enabled > "$wakeup" 2>/dev/null
+done
+
 # Suspend to RAM.
 echo mem > /sys/power/state

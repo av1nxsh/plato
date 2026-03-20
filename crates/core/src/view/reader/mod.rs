@@ -1294,6 +1294,10 @@ impl Reader {
                                     self.rect.max.x,
                                     self.rect.max.y - small_height - small_thickness];
 
+            if context.keyboard_layouts.is_empty() {
+                return;
+            }
+
             let number = matches!(id, Some(ViewId::GoToPageInput) |
                                       Some(ViewId::GoToResultsPageInput) |
                                       Some(ViewId::NamePageInput));
@@ -3344,8 +3348,10 @@ impl View for Reader {
                         }
                     } else {
                         if text == "_" {
-                            let location = (context.rng.next_u64() % self.pages_count as u64) as usize;
-                            self.go_to_page(location, true, hub, rq, context);
+                            if self.pages_count > 0 {
+                                let location = (context.rng.next_u64() % self.pages_count as u64) as usize;
+                                self.go_to_page(location, true, hub, rq, context);
+                            }
                         } else if text == "(" {
                             self.go_to_page(0, true, hub, rq, context);
                         } else if text == ")" {
@@ -3361,8 +3367,8 @@ impl View for Reader {
                                 let mut index = (number * bpp).max(0.0).round() as usize;
                                 match prefix {
                                     Some("-") => index = self.current_page.saturating_sub(index),
-                                    Some("+") => index += self.current_page,
-                                    _ => index = index.saturating_sub(1/(bpp as usize)),
+                                    Some("+") => index = index.saturating_add(self.current_page),
+                                    _ => index = index.saturating_sub(if self.synthetic { 0 } else { 1 }),
                                 }
                                 index
                             };
