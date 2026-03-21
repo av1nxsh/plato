@@ -463,6 +463,10 @@ impl Home {
                 return;
             }
 
+            if context.keyboard_layouts.is_empty() {
+                return;
+            }
+
             let index = rlocate::<BottomBar>(self).unwrap() - 1;
             let mut kb_rect = rect![self.rect.min.x,
                                     self.rect.max.y - (small_height + 3 * big_height) as i32 + big_thickness,

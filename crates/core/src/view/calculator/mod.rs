@@ -137,6 +137,10 @@ impl Calculator {
                                     BLACK);
         children.push(Box::new(separator) as Box<dyn View>);
 
+        if context.keyboard_layouts.is_empty() {
+            return Err(format_err!("no keyboard layouts loaded"));
+        }
+
         let mut kb_rect = rect![rect.min.x,
                                 rect.max.y - (small_height + 3 * big_height) as i32 + big_thickness,
                                 rect.max.x,

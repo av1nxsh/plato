@@ -264,6 +264,10 @@ impl Dictionary {
                 return;
             }
 
+            if context.keyboard_layouts.is_empty() {
+                return;
+            }
+
             let dpi = CURRENT_DEVICE.dpi;
             let (small_height, big_height) = (scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32,
                                               scale_by_dpi(BIG_BAR_HEIGHT, dpi) as i32);
