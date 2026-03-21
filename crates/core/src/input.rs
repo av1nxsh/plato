@@ -1,12 +1,14 @@
 use std::mem::{self, MaybeUninit};
 use std::ptr;
 use std::slice;
-use std::thread;
-use std::io::Read;
+use std::thread::{self, JoinHandle};
+use std::io::{Read, BufRead, BufReader};
 use std::fs::File;
 use std::sync::mpsc::{self, Sender, Receiver};
 use std::os::unix::io::AsRawFd;
 use std::ffi::CString;
+use std::collections::HashMap;
+use std::time::Duration;
 use fxhash::FxHashMap;
 use crate::framebuffer::Display;
 use crate::settings::ButtonScheme;
@@ -507,4 +509,133 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
             }
         }
     }
+}
+
+/// Scan /proc/bus/input/devices for Bluetooth HID devices (Bus=0005).
+/// Returns the /dev/input/eventN paths for any found devices.
+fn find_bt_input_devices() -> Vec<String> {
+    let mut devices = Vec::new();
+    let file = match File::open("/proc/bus/input/devices") {
+        Ok(f) => f,
+        Err(_) => return devices,
+    };
+    let reader = BufReader::new(file);
+    let mut is_bluetooth = false;
+    for line in reader.lines().flatten() {
+        if line.starts_with("I:") {
+            is_bluetooth = line.contains("Bus=0005");
+        } else if is_bluetooth && line.starts_with("H:") {
+            for token in line.split_whitespace() {
+                if let Some(num) = token.strip_prefix("event") {
+                    devices.push(format!("/dev/input/event{}", num));
+                }
+            }
+        } else if line.is_empty() {
+            is_bluetooth = false;
+        }
+    }
+    devices
+}
+
+/// Spawn a thread that monitors for Bluetooth input devices and translates
+/// their key events into page-turn events via `raw_sender`.
+///
+/// `key_map` maps raw BT key codes to Plato key codes (e.g. KEY_LEFT → KEY_BACKWARD).
+pub fn bt_input_thread(
+    raw_sender: Sender<InputEvent>,
+    key_map: HashMap<u16, u16>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        loop {
+            let bt_devices = find_bt_input_devices();
+            if bt_devices.is_empty() {
+                thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+
+            let mut files = Vec::new();
+            let mut pfds = Vec::new();
+
+            for path in &bt_devices {
+                match File::open(path) {
+                    Ok(file) => {
+                        let fd = file.as_raw_fd();
+                        pfds.push(libc::pollfd {
+                            fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        });
+                        files.push(file);
+                    }
+                    Err(e) => {
+                        eprintln!("Can't open BT input device {}: {}", path, e);
+                    }
+                }
+            }
+
+            if files.is_empty() {
+                thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+
+            eprintln!("Bluetooth input: monitoring {} device(s)", files.len());
+
+            // Poll loop for BT devices
+            'poll: loop {
+                let ret = unsafe {
+                    libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, 5000)
+                };
+                if ret < 0 {
+                    break;
+                }
+                if ret == 0 {
+                    // Timeout: check if devices are still present
+                    let current = find_bt_input_devices();
+                    let still_valid = bt_devices.iter().all(|d| current.contains(d));
+                    if !still_valid {
+                        eprintln!("Bluetooth input: device disconnected");
+                        break;
+                    }
+                    continue;
+                }
+                for (pfd, mut file) in pfds.iter().zip(&files) {
+                    if pfd.revents & libc::POLLIN != 0 {
+                        let mut input_event = MaybeUninit::<InputEvent>::uninit();
+                        unsafe {
+                            let event_slice = slice::from_raw_parts_mut(
+                                input_event.as_mut_ptr() as *mut u8,
+                                mem::size_of::<InputEvent>(),
+                            );
+                            if file.read_exact(event_slice).is_err() {
+                                break 'poll;
+                            }
+                            let evt = input_event.assume_init();
+                            if evt.kind == EV_KEY {
+                                if let Some(&mapped_code) = key_map.get(&evt.code) {
+                                    let translated = InputEvent {
+                                        time: evt.time,
+                                        kind: EV_KEY,
+                                        code: mapped_code,
+                                        value: evt.value,
+                                    };
+                                    if raw_sender.send(translated).is_err() {
+                                        return; // Main channel closed, exit thread
+                                    }
+                                }
+                            } else if evt.kind == EV_SYN {
+                                // Forward SYN_REPORT so device_events processes the button
+                                raw_sender.send(evt).ok();
+                            }
+                        }
+                    }
+                    if pfd.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+                        break 'poll;
+                    }
+                }
+            }
+
+            eprintln!("Bluetooth input: reconnecting...");
+            thread::sleep(Duration::from_secs(2));
+        }
+    })
 }

@@ -100,6 +100,11 @@ pub struct Settings {
     pub keyboard_layout: String,
     pub frontlight: bool,
     pub wifi: bool,
+    pub bluetooth: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bluetooth_device_address: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bluetooth_key_map: BTreeMap<u16, String>,
     pub inverted: bool,
     pub sleep_cover: bool,
     pub auto_share: bool,
@@ -528,6 +533,14 @@ impl Default for Settings {
             keyboard_layout: "English".to_string(),
             frontlight: true,
             wifi: false,
+            bluetooth: false,
+            bluetooth_device_address: None,
+            bluetooth_key_map: {
+                let mut m = BTreeMap::new();
+                m.insert(105, "backward".to_string()); // KEY_LEFT
+                m.insert(106, "forward".to_string());  // KEY_RIGHT
+                m
+            },
             inverted: false,
             sleep_cover: true,
             auto_share: false,

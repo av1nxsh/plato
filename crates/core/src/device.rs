@@ -284,6 +284,13 @@ impl Device {
                  Model::Sage | Model::Libra2 | Model::LibraColour)
     }
 
+    pub fn has_bluetooth(&self) -> bool {
+        matches!(self.model,
+                 Model::Libra2 | Model::Sage | Model::Clara2E |
+                 Model::Elipsa2E | Model::LibraColour | Model::ClaraColour |
+                 Model::ClaraBW)
+    }
+
     pub fn has_power_cover(&self) -> bool {
         matches!(self.model, Model::Sage)
     }

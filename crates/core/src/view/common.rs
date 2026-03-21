@@ -112,6 +112,12 @@ pub fn toggle_main_menu(view: &mut dyn View, rect: Rectangle, enable: Option<boo
         entries.push(EntryKind::Command("Reboot".to_string(), EntryId::Reboot));
         entries.push(EntryKind::Command("Quit".to_string(), EntryId::Quit));
 
+        if CURRENT_DEVICE.has_bluetooth() {
+            entries.insert(5, EntryKind::CheckBox("Enable Bluetooth".to_string(),
+                                                   EntryId::ToggleBluetooth,
+                                                   context.settings.bluetooth));
+        }
+
         if CURRENT_DEVICE.has_page_turn_buttons() {
             let button_scheme = context.settings.button_scheme;
             let button_schemes = vec![

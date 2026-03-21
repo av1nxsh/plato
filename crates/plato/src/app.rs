@@ -21,8 +21,8 @@ use plato_core::view::sketch::Sketch;
 use plato_core::view::touch_events::TouchEvents;
 use plato_core::view::rotation_values::RotationValues;
 use plato_core::document::sys_info_as_html;
-use plato_core::input::{DeviceEvent, PowerSource, ButtonCode, ButtonStatus, VAL_RELEASE, VAL_PRESS};
-use plato_core::input::{raw_events, device_events, usb_events, display_rotate_event, button_scheme_event};
+use plato_core::input::{DeviceEvent, PowerSource, ButtonCode, ButtonStatus, VAL_RELEASE, VAL_PRESS, KEY_FORWARD, KEY_BACKWARD, InputEvent};
+use plato_core::input::{raw_events, device_events, usb_events, display_rotate_event, button_scheme_event, bt_input_thread};
 use plato_core::gesture::{GestureEvent, gesture_events};
 use plato_core::helpers::{load_toml, save_toml};
 use plato_core::settings::{ButtonScheme, Settings, SETTINGS_PATH, RotationLock, IntermKind};
@@ -156,6 +156,13 @@ fn resume(id: TaskId, tasks: &mut Vec<Task>, view: &mut dyn View, hub: &Sender<E
                     .status()
                     .ok();
         }
+        if context.settings.bluetooth {
+            let addr = context.settings.bluetooth_device_address.as_deref().unwrap_or("");
+            Command::new("scripts/bt-enable.sh")
+                    .arg(addr)
+                    .status()
+                    .ok();
+        }
     }
     if id == TaskId::Suspend || id == TaskId::PrepareSuspend {
         tasks.retain(|task| task.id != TaskId::PrepareSuspend);
@@ -196,6 +203,39 @@ fn set_wifi(enable: bool, context: &mut Context) {
                 .ok();
         context.online = false;
     }
+}
+
+fn set_bluetooth(enable: bool, context: &mut Context, raw_sender: &Sender<InputEvent>) {
+    if context.settings.bluetooth == enable {
+        return;
+    }
+    context.settings.bluetooth = enable;
+    if enable {
+        let addr = context.settings.bluetooth_device_address.as_deref().unwrap_or("");
+        Command::new("scripts/bt-enable.sh")
+                .arg(addr)
+                .status()
+                .ok();
+        let key_map = build_bt_key_map(&context.settings);
+        bt_input_thread(raw_sender.clone(), key_map);
+    } else {
+        Command::new("scripts/bt-disable.sh")
+                .status()
+                .ok();
+    }
+}
+
+fn build_bt_key_map(settings: &Settings) -> std::collections::HashMap<u16, u16> {
+    let mut map = std::collections::HashMap::new();
+    for (&code, action) in &settings.bluetooth_key_map {
+        let target = match action.as_str() {
+            "forward" => KEY_FORWARD,
+            "backward" => KEY_BACKWARD,
+            _ => continue,
+        };
+        map.insert(code, target);
+    }
+    map
 }
 
 #[derive(PartialEq)]
@@ -254,6 +294,16 @@ pub fn run() -> Result<(), Error> {
     let (raw_sender, raw_receiver) = raw_events(paths);
     let touch_screen = gesture_events(device_events(raw_receiver, context.display, context.settings.button_scheme));
     let usb_port = usb_events();
+
+    if CURRENT_DEVICE.has_bluetooth() && context.settings.bluetooth {
+        let addr = context.settings.bluetooth_device_address.as_deref().unwrap_or("");
+        Command::new("scripts/bt-enable.sh")
+                .arg(addr)
+                .status()
+                .ok();
+        let key_map = build_bt_key_map(&context.settings);
+        bt_input_thread(raw_sender.clone(), key_map);
+    }
 
     let (tx, rx) = mpsc::channel();
     let tx2 = tx.clone();
@@ -588,6 +638,11 @@ pub fn run() -> Result<(), Error> {
                             .status()
                             .ok();
                     context.online = false;
+                }
+                if context.settings.bluetooth {
+                    Command::new("scripts/bt-disable.sh")
+                            .status()
+                            .ok();
                 }
                 // https://github.com/koreader/koreader/commit/71afe36
                 schedule_task(TaskId::Suspend, Event::Suspend,
@@ -937,6 +992,9 @@ pub fn run() -> Result<(), Error> {
             },
             Event::Select(EntryId::ToggleWifi) => {
                 set_wifi(!context.settings.wifi, &mut context);
+            },
+            Event::Select(EntryId::ToggleBluetooth) => {
+                set_bluetooth(!context.settings.bluetooth, &mut context, &raw_sender);
             },
             Event::Select(EntryId::TakeScreenshot) => {
                 let name = Local::now().format("screenshot-%Y%m%d_%H%M%S.png");
