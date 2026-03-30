@@ -1,6 +1,9 @@
 **/*.rs.bk
+.DS_Store
 /target
 /extra
+/gcc-linaro-*
+/KoboRoot.tgz
 /archives
 /resources
 /libs
