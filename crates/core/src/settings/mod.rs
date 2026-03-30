@@ -105,6 +105,8 @@ pub struct Settings {
     pub bluetooth_device_address: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bluetooth_key_map: BTreeMap<u16, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bluetooth_saved_devices: BTreeMap<String, String>,
     pub inverted: bool,
     pub sleep_cover: bool,
     pub auto_share: bool,
@@ -543,6 +545,7 @@ impl Default for Settings {
                 m.insert(106, "forward".to_string());  // KEY_RIGHT
                 m
             },
+            bluetooth_saved_devices: BTreeMap::new(),
             inverted: false,
             sleep_cover: true,
             auto_share: false,

@@ -119,8 +119,8 @@ pub fn toggle_main_menu(view: &mut dyn View, rect: Rectangle, enable: Option<boo
                                                           context.settings.bluetooth));
             bt_index += 1;
             if context.settings.bluetooth {
-                entries.insert(bt_index, EntryKind::Command("Pair Bluetooth Device".to_string(),
-                                                             EntryId::ScanBluetoothDevices));
+                entries.insert(bt_index, EntryKind::Command("Bluetooth Devices".to_string(),
+                                                             EntryId::BluetoothDialog));
             }
         }
 

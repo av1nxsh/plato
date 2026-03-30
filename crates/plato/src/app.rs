@@ -1021,6 +1021,46 @@ pub fn run() -> Result<(), Error> {
             Event::Select(EntryId::ToggleBluetooth) => {
                 set_bluetooth(!context.settings.bluetooth, &mut context, &raw_sender, &mut bt_cancel);
             },
+            Event::Select(EntryId::BluetoothDialog) => {
+                let mut entries: Vec<EntryKind> = context.settings.bluetooth_saved_devices.iter()
+                    .map(|(addr, name)| {
+                        EntryKind::Command(name.clone(),
+                                           EntryId::ConnectBluetoothDevice(addr.clone()))
+                    })
+                    .collect();
+                if !entries.is_empty() {
+                    entries.push(EntryKind::Separator);
+                }
+                entries.push(EntryKind::Command("Scan for Devices".to_string(),
+                                                 EntryId::ScanBluetoothDevices));
+                let target = Rectangle::from_point(context.fb.rect().center());
+                let menu = Menu::new(target, ViewId::BluetoothDeviceMenu,
+                                     MenuKind::Contextual, entries, &mut context);
+                rq.add(RenderData::new(menu.id(), *menu.rect(), UpdateMode::Gui));
+                view.children_mut().push(Box::new(menu) as Box<dyn View>);
+            },
+            Event::Select(EntryId::ConnectBluetoothDevice(ref addr)) => {
+                let name = context.settings.bluetooth_saved_devices
+                    .get(addr)
+                    .cloned()
+                    .unwrap_or_else(|| addr.clone());
+                let notif = Notification::new(format!("Connecting to {}...", name),
+                                              &tx, &mut rq, &mut context);
+                view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                context.settings.bluetooth_device_address = Some(addr.clone());
+                let addr = addr.clone();
+                let tx_conn = tx.clone();
+                thread::spawn(move || {
+                    let status = Command::new("scripts/bt-enable.sh")
+                                         .arg(&addr)
+                                         .status();
+                    let msg = match status {
+                        Ok(s) if s.success() => format!("Connected to {}.", name),
+                        _ => format!("Failed to connect to {}.", name),
+                    };
+                    tx_conn.send(Event::Notify(msg)).ok();
+                });
+            },
             Event::Select(EntryId::ScanBluetoothDevices) => {
                 let notif = Notification::new("Scanning for devices...".to_string(),
                                               &tx, &mut rq, &mut context);
@@ -1050,7 +1090,7 @@ pub fn run() -> Result<(), Error> {
                 } else {
                     let entries: Vec<EntryKind> = devices.iter().map(|(addr, name)| {
                         EntryKind::Command(name.clone(),
-                                           EntryId::PairBluetoothDevice(addr.clone()))
+                                           EntryId::PairBluetoothDevice(addr.clone(), name.clone()))
                     }).collect();
                     let target = Rectangle::from_point(context.fb.rect().center());
                     let menu = Menu::new(target, ViewId::BluetoothDeviceMenu,
@@ -1059,20 +1099,22 @@ pub fn run() -> Result<(), Error> {
                     view.children_mut().push(Box::new(menu) as Box<dyn View>);
                 }
             },
-            Event::Select(EntryId::PairBluetoothDevice(ref addr)) => {
-                let notif = Notification::new(format!("Pairing {}...", addr),
+            Event::Select(EntryId::PairBluetoothDevice(ref addr, ref name)) => {
+                let notif = Notification::new(format!("Pairing {}...", name),
                                               &tx, &mut rq, &mut context);
                 view.children_mut().push(Box::new(notif) as Box<dyn View>);
                 context.settings.bluetooth_device_address = Some(addr.clone());
+                context.settings.bluetooth_saved_devices.insert(addr.clone(), name.clone());
                 let addr = addr.clone();
+                let name = name.clone();
                 let tx_pair = tx.clone();
                 thread::spawn(move || {
                     let status = Command::new("scripts/bt-pair.sh")
                                          .arg(&addr)
                                          .status();
                     let msg = match status {
-                        Ok(s) if s.success() => format!("Paired with {}.", addr),
-                        _ => format!("Failed to pair with {}.", addr),
+                        Ok(s) if s.success() => format!("Paired with {}.", name),
+                        _ => format!("Failed to pair with {}.", name),
                     };
                     tx_pair.send(Event::Notify(msg)).ok();
                 });
