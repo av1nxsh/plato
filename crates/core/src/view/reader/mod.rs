@@ -2862,6 +2862,22 @@ impl View for Reader {
                 self.toggle_bars(None, hub, rq, context);
                 true
             },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::GamepadA, status: ButtonStatus::Pressed, .. }) => {
+                self.go_to_neighbor(CycleDir::Next, hub, rq, context);
+                true
+            },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::GamepadY, status: ButtonStatus::Pressed, .. }) => {
+                self.go_to_neighbor(CycleDir::Previous, hub, rq, context);
+                true
+            },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::GamepadX, status: ButtonStatus::Pressed, .. }) => {
+                self.go_to_chapter(CycleDir::Previous, hub, rq, context);
+                true
+            },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::GamepadB, status: ButtonStatus::Pressed, .. }) => {
+                self.go_to_chapter(CycleDir::Next, hub, rq, context);
+                true
+            },
             Event::Gesture(GestureEvent::HoldButtonShort(code, ..)) => {
                 match code {
                     ButtonCode::Backward => self.go_to_chapter(CycleDir::Previous, hub, rq, context),

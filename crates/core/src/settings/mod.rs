@@ -539,10 +539,21 @@ impl Default for Settings {
             bluetooth_device_address: None,
             bluetooth_key_map: {
                 let mut m = BTreeMap::new();
-                m.insert(23, "backward".to_string());  // 8BitDo Zero 2 Y
-                m.insert(34, "forward".to_string());   // 8BitDo Zero 2 A
-                m.insert(105, "backward".to_string()); // KEY_LEFT
-                m.insert(106, "forward".to_string());  // KEY_RIGHT
+                // D-pad (8BitDo Zero 2 keyboard mode)
+                m.insert(18, "backward".to_string());    // D-Left = KEY_E
+                m.insert(33, "forward".to_string());     // D-Right = KEY_F
+                m.insert(46, "dpad-up".to_string());     // D-Up = KEY_C
+                m.insert(32, "dpad-down".to_string());   // D-Down = KEY_D
+                // D-pad (generic arrow keys for other BT keyboards)
+                m.insert(105, "backward".to_string());   // KEY_LEFT
+                m.insert(106, "forward".to_string());    // KEY_RIGHT
+                m.insert(103, "dpad-up".to_string());    // KEY_UP
+                m.insert(108, "dpad-down".to_string());  // KEY_DOWN
+                // Face buttons (8BitDo Zero 2 keyboard mode)
+                m.insert(34, "gamepad-a".to_string());   // A = KEY_G
+                m.insert(36, "gamepad-b".to_string());   // B = KEY_J
+                m.insert(35, "gamepad-x".to_string());   // X = KEY_H
+                m.insert(23, "gamepad-y".to_string());   // Y = KEY_I
                 m
             },
             bluetooth_saved_devices: BTreeMap::new(),

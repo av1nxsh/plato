@@ -38,6 +38,7 @@ use super::top_bar::TopBar;
 use self::address_bar::AddressBar;
 use self::navigation_bar::NavigationBar;
 use self::shelf::Shelf;
+use self::book::Book;
 use self::bottom_bar::BottomBar;
 use crate::gesture::GestureEvent;
 use crate::geom::{Rectangle, Dir, DiagDir, CycleDir, halves};
@@ -59,6 +60,7 @@ pub struct Home {
     pages_count: usize,
     shelf_index: usize,
     focus: Option<ViewId>,
+    focused_book: Option<usize>,
     query: Option<BookQuery>,
     sort_method: SortMethod,
     reverse_order: bool,
@@ -196,6 +198,7 @@ impl Home {
             pages_count,
             shelf_index,
             focus: None,
+            focused_book: None,
             query: None,
             sort_method,
             reverse_order,
@@ -273,6 +276,7 @@ impl Home {
             return;
         }
         self.current_page = index;
+        self.focused_book = None;
         self.update_shelf(false, hub, rq, context);
         self.update_bottom_bar(rq, context);
     }
@@ -288,8 +292,39 @@ impl Home {
             _ => return,
         }
 
+        self.focused_book = None;
         self.update_shelf(false, hub, rq, context);
         self.update_bottom_bar(rq, context);
+    }
+
+    fn books_on_current_page(&self) -> usize {
+        let shelf = self.children[self.shelf_index].as_ref().downcast_ref::<Shelf>().unwrap();
+        let max_lines = shelf.max_lines;
+        let index_lower = self.current_page * max_lines;
+        let index_upper = (index_lower + max_lines).min(self.visible_books.len());
+        index_upper - index_lower
+    }
+
+    fn update_book_focus(&mut self, new_focus: Option<usize>, rq: &mut RenderQueue) {
+        let old_focus = self.focused_book;
+        self.focused_book = new_focus;
+        let shelf = self.children[self.shelf_index].as_mut().downcast_mut::<Shelf>().unwrap();
+        if let Some(old_idx) = old_focus {
+            let child_idx = old_idx * 2;
+            if let Some(book) = shelf.children_mut().get_mut(child_idx)
+                .and_then(|c| c.downcast_mut::<Book>()) {
+                book.set_focused(false);
+                rq.add(RenderData::new(book.id(), *book.rect(), UpdateMode::Gui));
+            }
+        }
+        if let Some(new_idx) = new_focus {
+            let child_idx = new_idx * 2;
+            if let Some(book) = shelf.children_mut().get_mut(child_idx)
+                .and_then(|c| c.downcast_mut::<Book>()) {
+                book.set_focused(true);
+                rq.add(RenderData::new(book.id(), *book.rect(), UpdateMode::Gui));
+            }
+        }
     }
 
     fn go_to_status_change(&mut self, dir: CycleDir, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
@@ -1712,6 +1747,42 @@ impl View for Home {
             },
             Event::Device(DeviceEvent::Button { code: ButtonCode::Forward, status: ButtonStatus::Pressed, .. }) => {
                 self.go_to_neighbor(CycleDir::Next, hub, rq, context);
+                true
+            },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::DpadUp, status: ButtonStatus::Pressed, .. }) => {
+                let count = self.books_on_current_page();
+                if count > 0 {
+                    let new_focus = match self.focused_book {
+                        None => Some(count - 1),
+                        Some(0) => Some(0),
+                        Some(i) => Some(i - 1),
+                    };
+                    self.update_book_focus(new_focus, rq);
+                }
+                true
+            },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::DpadDown, status: ButtonStatus::Pressed, .. }) => {
+                let count = self.books_on_current_page();
+                if count > 0 {
+                    let new_focus = match self.focused_book {
+                        None => Some(0),
+                        Some(i) if i >= count - 1 => Some(count - 1),
+                        Some(i) => Some(i + 1),
+                    };
+                    self.update_book_focus(new_focus, rq);
+                }
+                true
+            },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::GamepadA, status: ButtonStatus::Pressed, .. }) => {
+                if let Some(focus_idx) = self.focused_book {
+                    let shelf = self.children[self.shelf_index].as_ref().downcast_ref::<Shelf>().unwrap();
+                    let max_lines = shelf.max_lines;
+                    let abs_idx = self.current_page * max_lines + focus_idx;
+                    if abs_idx < self.visible_books.len() {
+                        let info = self.visible_books[abs_idx].clone();
+                        hub.send(Event::Open(Box::new(info))).ok();
+                    }
+                }
                 true
             },
             Event::Device(DeviceEvent::NetUp) => {

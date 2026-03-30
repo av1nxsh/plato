@@ -67,6 +67,12 @@ pub const BTN_TOUCH: u16 = 330;
 // software toggles within this design
 pub const KEY_ROTATE_DISPLAY: u16 = 0xffff;
 pub const KEY_BUTTON_SCHEME: u16 = 0xfffe;
+pub const KEY_GAMEPAD_A: u16 = 0xfffd;
+pub const KEY_GAMEPAD_B: u16 = 0xfffc;
+pub const KEY_GAMEPAD_X: u16 = 0xfffb;
+pub const KEY_GAMEPAD_Y: u16 = 0xfffa;
+pub const KEY_DPAD_UP: u16 = 0xfff9;
+pub const KEY_DPAD_DOWN: u16 = 0xfff8;
 
 pub const SINGLE_TOUCH_CODES: TouchCodes = TouchCodes {
     pressure: ABS_PRESSURE,
@@ -143,6 +149,12 @@ pub enum ButtonCode {
     Forward,
     Erase,
     Highlight,
+    GamepadA,
+    GamepadB,
+    GamepadX,
+    GamepadY,
+    DpadUp,
+    DpadDown,
     Raw(u16),
 }
 
@@ -156,6 +168,12 @@ impl ButtonCode {
             KEY_FORWARD => resolve_button_direction(LinearDir::Forward, rotation, button_scheme),
             PEN_ERASE => ButtonCode::Erase,
             PEN_HIGHLIGHT => ButtonCode::Highlight,
+            KEY_GAMEPAD_A => ButtonCode::GamepadA,
+            KEY_GAMEPAD_B => ButtonCode::GamepadB,
+            KEY_GAMEPAD_X => ButtonCode::GamepadX,
+            KEY_GAMEPAD_Y => ButtonCode::GamepadY,
+            KEY_DPAD_UP => ButtonCode::DpadUp,
+            KEY_DPAD_DOWN => ButtonCode::DpadDown,
             _ => ButtonCode::Raw(code)
         }
     }

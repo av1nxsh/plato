@@ -23,7 +23,7 @@ use plato_core::view::sketch::Sketch;
 use plato_core::view::touch_events::TouchEvents;
 use plato_core::view::rotation_values::RotationValues;
 use plato_core::document::sys_info_as_html;
-use plato_core::input::{DeviceEvent, PowerSource, ButtonCode, ButtonStatus, VAL_RELEASE, VAL_PRESS, KEY_FORWARD, KEY_BACKWARD, InputEvent};
+use plato_core::input::{DeviceEvent, PowerSource, ButtonCode, ButtonStatus, VAL_RELEASE, VAL_PRESS, KEY_FORWARD, KEY_BACKWARD, KEY_GAMEPAD_A, KEY_GAMEPAD_B, KEY_GAMEPAD_X, KEY_GAMEPAD_Y, KEY_DPAD_UP, KEY_DPAD_DOWN, InputEvent};
 use plato_core::input::{raw_events, device_events, usb_events, display_rotate_event, button_scheme_event, bt_input_thread};
 use plato_core::gesture::{GestureEvent, gesture_events};
 use plato_core::helpers::{load_toml, save_toml};
@@ -242,6 +242,12 @@ fn build_bt_key_map(settings: &Settings) -> std::collections::HashMap<u16, u16> 
         let target = match action.as_str() {
             "forward" => KEY_FORWARD,
             "backward" => KEY_BACKWARD,
+            "gamepad-a" => KEY_GAMEPAD_A,
+            "gamepad-b" => KEY_GAMEPAD_B,
+            "gamepad-x" => KEY_GAMEPAD_X,
+            "gamepad-y" => KEY_GAMEPAD_Y,
+            "dpad-up" => KEY_DPAD_UP,
+            "dpad-down" => KEY_DPAD_DOWN,
             _ => continue,
         };
         map.insert(code, target);
