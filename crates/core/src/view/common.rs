@@ -113,9 +113,15 @@ pub fn toggle_main_menu(view: &mut dyn View, rect: Rectangle, enable: Option<boo
         entries.push(EntryKind::Command("Quit".to_string(), EntryId::Quit));
 
         if CURRENT_DEVICE.has_bluetooth() {
-            entries.insert(5, EntryKind::CheckBox("Enable Bluetooth".to_string(),
-                                                   EntryId::ToggleBluetooth,
-                                                   context.settings.bluetooth));
+            let mut bt_index = 5;
+            entries.insert(bt_index, EntryKind::CheckBox("Enable Bluetooth".to_string(),
+                                                          EntryId::ToggleBluetooth,
+                                                          context.settings.bluetooth));
+            bt_index += 1;
+            if context.settings.bluetooth {
+                entries.insert(bt_index, EntryKind::Command("Pair Bluetooth Device".to_string(),
+                                                             EntryId::ScanBluetoothDevices));
+            }
         }
 
         if CURRENT_DEVICE.has_page_turn_buttons() {

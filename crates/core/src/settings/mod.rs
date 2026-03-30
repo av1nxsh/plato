@@ -537,6 +537,8 @@ impl Default for Settings {
             bluetooth_device_address: None,
             bluetooth_key_map: {
                 let mut m = BTreeMap::new();
+                m.insert(23, "backward".to_string());  // 8BitDo Zero 2 Y
+                m.insert(34, "forward".to_string());   // 8BitDo Zero 2 A
                 m.insert(105, "backward".to_string()); // KEY_LEFT
                 m.insert(106, "forward".to_string());  // KEY_RIGHT
                 m

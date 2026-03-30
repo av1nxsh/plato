@@ -745,6 +745,14 @@ pub fn run() -> Result<(), Error> {
                             .ok();
                     context.online = false;
                 }
+                if context.settings.bluetooth {
+                    if let Some(cancel) = bt_cancel.take() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    Command::new("scripts/bt-disable.sh")
+                            .status()
+                            .ok();
+                }
 
                 let interm = Intermission::new(context.fb.rect(), IntermKind::Share, &context);
                 rq.add(RenderData::new(interm.id(), *interm.rect(), UpdateMode::Full));
@@ -1013,6 +1021,62 @@ pub fn run() -> Result<(), Error> {
             Event::Select(EntryId::ToggleBluetooth) => {
                 set_bluetooth(!context.settings.bluetooth, &mut context, &raw_sender, &mut bt_cancel);
             },
+            Event::Select(EntryId::ScanBluetoothDevices) => {
+                let notif = Notification::new("Scanning for devices...".to_string(),
+                                              &tx, &mut rq, &mut context);
+                view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                let tx_scan = tx.clone();
+                thread::spawn(move || {
+                    let output = Command::new("scripts/bt-scan.sh")
+                                         .output()
+                                         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                                         .unwrap_or_default();
+                    let devices: Vec<(String, String)> = output.lines()
+                        .filter_map(|line| {
+                            let mut parts = line.splitn(2, '\t');
+                            let addr = parts.next()?.to_string();
+                            let name = parts.next()?.to_string();
+                            if name.is_empty() { None } else { Some((addr, name)) }
+                        })
+                        .collect();
+                    tx_scan.send(Event::BluetoothDevices(devices)).ok();
+                });
+            },
+            Event::BluetoothDevices(ref devices) => {
+                if devices.is_empty() {
+                    let notif = Notification::new("No devices found.".to_string(),
+                                                  &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                } else {
+                    let entries: Vec<EntryKind> = devices.iter().map(|(addr, name)| {
+                        EntryKind::Command(name.clone(),
+                                           EntryId::PairBluetoothDevice(addr.clone()))
+                    }).collect();
+                    let target = Rectangle::from_point(context.fb.rect().center());
+                    let menu = Menu::new(target, ViewId::BluetoothDeviceMenu,
+                                         MenuKind::Contextual, entries, &mut context);
+                    rq.add(RenderData::new(menu.id(), *menu.rect(), UpdateMode::Gui));
+                    view.children_mut().push(Box::new(menu) as Box<dyn View>);
+                }
+            },
+            Event::Select(EntryId::PairBluetoothDevice(ref addr)) => {
+                let notif = Notification::new(format!("Pairing {}...", addr),
+                                              &tx, &mut rq, &mut context);
+                view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                context.settings.bluetooth_device_address = Some(addr.clone());
+                let addr = addr.clone();
+                let tx_pair = tx.clone();
+                thread::spawn(move || {
+                    let status = Command::new("scripts/bt-pair.sh")
+                                         .arg(&addr)
+                                         .status();
+                    let msg = match status {
+                        Ok(s) if s.success() => format!("Paired with {}.", addr),
+                        _ => format!("Failed to pair with {}.", addr),
+                    };
+                    tx_pair.send(Event::Notify(msg)).ok();
+                });
+            },
             Event::Select(EntryId::TakeScreenshot) => {
                 let name = Local::now().format("screenshot-%Y%m%d_%H%M%S.png");
                 let msg = match context.fb.save(&name.to_string()) {
@@ -1078,6 +1142,15 @@ pub fn run() -> Result<(), Error> {
         if context.settings.frontlight {
             context.settings.frontlight_levels = context.frontlight.levels();
         }
+    }
+
+    if let Some(cancel) = bt_cancel.take() {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    if context.settings.bluetooth {
+        Command::new("scripts/bt-disable.sh")
+                .status()
+                .ok();
     }
 
     context.library.flush();

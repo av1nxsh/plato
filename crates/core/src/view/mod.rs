@@ -364,6 +364,7 @@ pub enum Event {
     Back,
     Quit,
     WakeUp,
+    BluetoothDevices(Vec<(String, String)>),
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -436,6 +437,7 @@ pub enum ViewId {
     TableOfContents,
     MessageNotif(Id),
     SubMenu(u8),
+    BluetoothDeviceMenu,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -567,6 +569,8 @@ pub enum EntryId {
     ToggleDithered,
     ToggleWifi,
     ToggleBluetooth,
+    ScanBluetoothDevices,
+    PairBluetoothDevice(String),
     Rotate(i8),
     Launch(AppCmd),
     SetPenSize(i32),

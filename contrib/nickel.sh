@@ -1,7 +1,8 @@
 #! /bin/sh
 
 export LD_LIBRARY_PATH=/usr/local/Kobo
-export QT_GSTREAMER_PLAYBIN_AUDIOSINK=alsasink
+# Use the audio sink captured from Nickel's environment; fall back to alsasink for older devices.
+export QT_GSTREAMER_PLAYBIN_AUDIOSINK="${QT_GSTREAMER_PLAYBIN_AUDIOSINK:-alsasink}"
 export QT_GSTREAMER_PLAYBIN_AUDIOSINK_DEVICE_PARAMETER=bluealsa:DEV=00:00:00:00:00:00
 
 (

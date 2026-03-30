@@ -10,7 +10,7 @@ PLATO_CONVERT_DICTIONARIES=1
 [ -e config.sh ] && . config.sh
 
 # shellcheck disable=SC2046
-export $(grep -sE '^(INTERFACE|WIFI_MODULE|PLATFORM|DBUS_SESSION_BUS_ADDRESS|NICKEL_HOME|LANG)=' /proc/"$(pidof -s nickel)"/environ)
+export $(grep -sE '^(INTERFACE|WIFI_MODULE|PLATFORM|DBUS_SESSION_BUS_ADDRESS|NICKEL_HOME|LANG|QT_GSTREAMER_PLAYBIN_AUDIOSINK|PRODUCT)=' /proc/"$(pidof -s nickel)"/environ)
 sync
 killall -TERM nickel hindenburg sickel fickel adobehost foxitpdf iink dhcpcd-dbus dhcpcd fmon > /dev/null 2>&1
 
