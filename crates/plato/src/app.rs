@@ -6,6 +6,8 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use plato_core::anyhow::{Error, Context as ResultExt, format_err};
 use plato_core::chrono::Local;
 use plato_core::framebuffer::{Framebuffer, KoboFramebuffer1, KoboFramebuffer2, UpdateMode};
@@ -205,20 +207,29 @@ fn set_wifi(enable: bool, context: &mut Context) {
     }
 }
 
-fn set_bluetooth(enable: bool, context: &mut Context, raw_sender: &Sender<InputEvent>) {
+fn set_bluetooth(enable: bool, context: &mut Context, raw_sender: &Sender<InputEvent>,
+                  bt_cancel: &mut Option<Arc<AtomicBool>>) {
     if context.settings.bluetooth == enable {
         return;
     }
     context.settings.bluetooth = enable;
     if enable {
-        let addr = context.settings.bluetooth_device_address.as_deref().unwrap_or("");
-        Command::new("scripts/bt-enable.sh")
-                .arg(addr)
-                .status()
-                .ok();
+        let addr = context.settings.bluetooth_device_address.clone();
+        thread::spawn(move || {
+            let mut cmd = Command::new("scripts/bt-enable.sh");
+            if let Some(ref addr) = addr {
+                cmd.arg(addr);
+            }
+            cmd.status().ok();
+        });
         let key_map = build_bt_key_map(&context.settings);
-        bt_input_thread(raw_sender.clone(), key_map);
+        let cancel = Arc::new(AtomicBool::new(false));
+        bt_input_thread(raw_sender.clone(), key_map, cancel.clone());
+        *bt_cancel = Some(cancel);
     } else {
+        if let Some(cancel) = bt_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         Command::new("scripts/bt-disable.sh")
                 .status()
                 .ok();
@@ -248,6 +259,7 @@ enum ExitStatus {
 pub fn run() -> Result<(), Error> {
     let mut inactive_since = Instant::now();
     let mut exit_status = ExitStatus::Quit;
+    let mut bt_cancel: Option<Arc<AtomicBool>> = None;
 
     let mut fb: Box<dyn Framebuffer> = if CURRENT_DEVICE.mark() != 8 {
         Box::new(KoboFramebuffer1::new(FB_DEVICE).context("can't create framebuffer")?)
@@ -296,13 +308,18 @@ pub fn run() -> Result<(), Error> {
     let usb_port = usb_events();
 
     if CURRENT_DEVICE.has_bluetooth() && context.settings.bluetooth {
-        let addr = context.settings.bluetooth_device_address.as_deref().unwrap_or("");
-        Command::new("scripts/bt-enable.sh")
-                .arg(addr)
-                .status()
-                .ok();
+        let addr = context.settings.bluetooth_device_address.clone();
+        thread::spawn(move || {
+            let mut cmd = Command::new("scripts/bt-enable.sh");
+            if let Some(ref addr) = addr {
+                cmd.arg(addr);
+            }
+            cmd.status().ok();
+        });
         let key_map = build_bt_key_map(&context.settings);
-        bt_input_thread(raw_sender.clone(), key_map);
+        let cancel = Arc::new(AtomicBool::new(false));
+        bt_input_thread(raw_sender.clone(), key_map, cancel.clone());
+        bt_cancel = Some(cancel);
     }
 
     let (tx, rx) = mpsc::channel();
@@ -994,7 +1011,7 @@ pub fn run() -> Result<(), Error> {
                 set_wifi(!context.settings.wifi, &mut context);
             },
             Event::Select(EntryId::ToggleBluetooth) => {
-                set_bluetooth(!context.settings.bluetooth, &mut context, &raw_sender);
+                set_bluetooth(!context.settings.bluetooth, &mut context, &raw_sender, &mut bt_cancel);
             },
             Event::Select(EntryId::TakeScreenshot) => {
                 let name = Local::now().format("screenshot-%Y%m%d_%H%M%S.png");

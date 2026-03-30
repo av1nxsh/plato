@@ -5,6 +5,8 @@ use std::thread::{self, JoinHandle};
 use std::io::{Read, BufRead, BufReader};
 use std::fs::File;
 use std::sync::mpsc::{self, Sender, Receiver};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::os::unix::io::AsRawFd;
 use std::ffi::CString;
 use std::collections::HashMap;
@@ -541,17 +543,31 @@ fn find_bt_input_devices() -> Vec<String> {
 /// their key events into page-turn events via `raw_sender`.
 ///
 /// `key_map` maps raw BT key codes to Plato key codes (e.g. KEY_LEFT → KEY_BACKWARD).
+/// `cancel` can be set to `true` to stop the thread.
 pub fn bt_input_thread(
     raw_sender: Sender<InputEvent>,
     key_map: HashMap<u16, u16>,
+    cancel: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
+    const MAX_BACKOFF_SECS: u64 = 30;
+
     thread::spawn(move || {
+        let mut backoff_secs: u64 = 2;
+
         loop {
+            if cancel.load(Ordering::Relaxed) {
+                eprintln!("Bluetooth input: thread cancelled");
+                return;
+            }
+
             let bt_devices = find_bt_input_devices();
             if bt_devices.is_empty() {
-                thread::sleep(Duration::from_secs(2));
+                thread::sleep(Duration::from_secs(backoff_secs));
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
                 continue;
             }
+
+            backoff_secs = 2;
 
             let mut files = Vec::new();
             let mut pfds = Vec::new();
@@ -574,7 +590,8 @@ pub fn bt_input_thread(
             }
 
             if files.is_empty() {
-                thread::sleep(Duration::from_secs(2));
+                thread::sleep(Duration::from_secs(backoff_secs));
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
                 continue;
             }
 
@@ -582,8 +599,13 @@ pub fn bt_input_thread(
 
             // Poll loop for BT devices
             'poll: loop {
+                if cancel.load(Ordering::Relaxed) {
+                    eprintln!("Bluetooth input: thread cancelled");
+                    return;
+                }
+
                 let ret = unsafe {
-                    libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, 5000)
+                    libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, 15000)
                 };
                 if ret < 0 {
                     break;
