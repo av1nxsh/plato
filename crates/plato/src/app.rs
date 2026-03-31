@@ -23,6 +23,8 @@ use plato_core::view::calculator::Calculator;
 use plato_core::view::sketch::Sketch;
 use plato_core::view::touch_events::TouchEvents;
 use plato_core::view::rotation_values::RotationValues;
+use plato_core::view::battery_stats_view::BatteryStatsView;
+use plato_core::battery_stats::BatteryEventKind;
 use plato_core::document::sys_info_as_html;
 use plato_core::input::{DeviceEvent, PowerSource, ButtonCode, ButtonStatus, VAL_RELEASE, VAL_PRESS, KEY_FORWARD, KEY_BACKWARD, KEY_GAMEPAD_A, KEY_GAMEPAD_B, KEY_GAMEPAD_X, KEY_GAMEPAD_Y, KEY_DPAD_UP, KEY_DPAD_DOWN, InputEvent};
 use plato_core::input::{raw_events, device_events, usb_events, display_rotate_event, button_scheme_event, bt_input_thread};
@@ -150,6 +152,10 @@ fn resume(id: TaskId, tasks: &mut Vec<Task>, view: &mut dyn View, hub: &Sender<E
           raw_sender: &Sender<InputEvent>, bt_cancel: &mut Option<Arc<AtomicBool>>, bt_wake: &Arc<AtomicBool>) {
     if id == TaskId::Suspend {
         tasks.retain(|task| task.id != TaskId::Suspend);
+        context.battery_stats.record(
+            context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
+            BatteryEventKind::Resume,
+        );
         if context.settings.frontlight {
             let levels = context.settings.frontlight_levels;
             context.frontlight.set_warmth(levels.warmth);
@@ -182,6 +188,10 @@ fn resume(id: TaskId, tasks: &mut Vec<Task>, view: &mut dyn View, hub: &Sender<E
 }
 
 fn power_off(view: &mut dyn View, history: &mut Vec<HistoryItem>, updating: &mut Vec<UpdateData>, context: &mut Context) {
+    context.battery_stats.record(
+        context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
+        BatteryEventKind::PowerOff,
+    );
     let (tx, _rx) = mpsc::channel();
     view.handle_event(&Event::Back, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), context);
     while let Some(mut item) = history.pop() {
@@ -403,6 +413,12 @@ pub fn run() -> Result<(), Error> {
                   BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);
     tx.send(Event::WakeUp).ok();
 
+    // Record power-on battery sample.
+    context.battery_stats.record(
+        context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
+        BatteryEventKind::PowerOn,
+    );
+
     while let Ok(evt) = rx.recv() {
         match evt {
             Event::Device(de) => {
@@ -566,6 +582,14 @@ pub fn run() -> Result<(), Error> {
                                 context.frontlight.set_warmth(levels.warmth);
                                 context.frontlight.set_intensity(levels.intensity);
                             }
+                            if CURRENT_DEVICE.has_bluetooth() && context.settings.bluetooth {
+                                info!("Restoring Bluetooth after USB share");
+                                let key_map = build_bt_key_map(&context.settings);
+                                let cancel = Arc::new(AtomicBool::new(false));
+                                let addr = context.settings.bluetooth_device_address.clone();
+                                bt_input_thread(raw_sender.clone(), key_map, cancel.clone(), bt_wake.clone(), addr);
+                                bt_cancel = Some(cancel);
+                            }
                             if let Some(index) = locate::<Intermission>(view.as_ref()) {
                                 let rect = *view.child(index).rect();
                                 view.children_mut().remove(index);
@@ -629,6 +653,7 @@ pub fn run() -> Result<(), Error> {
                     continue;
                 }
                 if let Ok(v) = context.battery.capacity().map(|v| v[0]) {
+                    context.battery_stats.record(v, BatteryEventKind::Sample);
                     if v < context.settings.battery.power_off {
                         power_off(view.as_mut(), &mut history, &mut updating, &mut context);
                         exit_status = ExitStatus::PowerOff;
@@ -642,6 +667,10 @@ pub fn run() -> Result<(), Error> {
             },
             Event::PrepareSuspend => {
                 tasks.retain(|task| task.id != TaskId::PrepareSuspend);
+                context.battery_stats.record(
+                    context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
+                    BatteryEventKind::Suspend,
+                );
                 wait_for_all(&mut updating, &mut context);
                 let path = Path::new(SETTINGS_PATH);
                 save_toml(&context.settings, path).map_err(|e| error!("Can't save settings: {:#}", e)).ok();
@@ -869,6 +898,20 @@ pub fn run() -> Result<(), Error> {
                 let html = sys_info_as_html();
                 let r = Reader::from_html(context.fb.rect(), &html, None, &tx, &mut context);
                 let mut next_view = Box::new(r) as Box<dyn View>;
+                transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
+                history.push(HistoryItem {
+                    view,
+                    rotation: context.display.rotation,
+                    monochrome: context.fb.monochrome(),
+                    dithered: context.fb.dithered(),
+                });
+                view = next_view;
+            },
+            Event::Select(EntryId::BatteryStats) => {
+                view.children_mut().retain(|child| !child.is::<Menu>());
+                let mut next_view: Box<dyn View> = Box::new(
+                    BatteryStatsView::new(context.fb.rect(), &mut rq, &mut context)
+                );
                 transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
                 history.push(HistoryItem {
                     view,
