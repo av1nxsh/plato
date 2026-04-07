@@ -96,6 +96,8 @@ pub fn toggle_main_menu(view: &mut dyn View, rect: Rectangle, enable: Option<boo
                                                   EntryId::SystemInfo),
                                EntryKind::Command("Battery Stats".to_string(),
                                                   EntryId::BatteryStats),
+                               EntryKind::Command("Reading Stats".to_string(),
+                                                  EntryId::ReadingStats),
                                EntryKind::Separator,
                                EntryKind::CheckBox("Invert Colors".to_string(),
                                                    EntryId::ToggleInverted,

@@ -8,6 +8,7 @@ pub mod frontlight;
 pub mod lightsensor;
 pub mod battery;
 pub mod battery_stats;
+pub mod reading_stats;
 pub mod input;
 pub mod helpers;
 mod dictionary;

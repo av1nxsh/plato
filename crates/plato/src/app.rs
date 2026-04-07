@@ -24,6 +24,7 @@ use plato_core::view::sketch::Sketch;
 use plato_core::view::touch_events::TouchEvents;
 use plato_core::view::rotation_values::RotationValues;
 use plato_core::view::battery_stats_view::BatteryStatsView;
+use plato_core::view::reading_stats_view::ReadingStatsView;
 use plato_core::battery_stats::BatteryEventKind;
 use plato_core::document::sys_info_as_html;
 use plato_core::input::{DeviceEvent, PowerSource, ButtonCode, ButtonStatus, VAL_RELEASE, VAL_PRESS, KEY_FORWARD, KEY_BACKWARD, KEY_GAMEPAD_A, KEY_GAMEPAD_B, KEY_GAMEPAD_X, KEY_GAMEPAD_Y, KEY_DPAD_UP, KEY_DPAD_DOWN, InputEvent};
@@ -911,6 +912,20 @@ pub fn run() -> Result<(), Error> {
                 view.children_mut().retain(|child| !child.is::<Menu>());
                 let mut next_view: Box<dyn View> = Box::new(
                     BatteryStatsView::new(context.fb.rect(), &mut rq, &mut context)
+                );
+                transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
+                history.push(HistoryItem {
+                    view,
+                    rotation: context.display.rotation,
+                    monochrome: context.fb.monochrome(),
+                    dithered: context.fb.dithered(),
+                });
+                view = next_view;
+            },
+            Event::Select(EntryId::ReadingStats) => {
+                view.children_mut().retain(|child| !child.is::<Menu>());
+                let mut next_view: Box<dyn View> = Box::new(
+                    ReadingStatsView::new(context.fb.rect(), &mut rq, &mut context)
                 );
                 transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
                 history.push(HistoryItem {

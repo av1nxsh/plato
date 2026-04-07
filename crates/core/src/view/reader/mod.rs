@@ -58,6 +58,8 @@ use crate::geom::{Point, Vec2, Rectangle, Boundary, CornerSpec, BorderSpec};
 use crate::geom::{Dir, DiagDir, CycleDir, LinearDir, Axis, Region, halves};
 use crate::color::{BLACK, WHITE};
 use crate::context::Context;
+use crate::reading_stats::ReadingSession;
+use chrono::NaiveDateTime;
 
 const HISTORY_SIZE: usize = 32;
 const RECT_DIST_JITTER: f32 = 24.0;
@@ -95,6 +97,9 @@ pub struct Reader {
     finished: bool,
     light_adjust: Option<LightAdjust>,
     suppress_next_gesture: bool,
+    session_start: NaiveDateTime,
+    start_page: usize,
+    words_per_page: f32,
 }
 
 #[derive(Debug)]
@@ -378,6 +383,30 @@ impl Reader {
             let synthetic = doc.has_synthetic_page_numbers();
             let reflowable = doc.is_reflowable();
 
+            // Estimate average words per page by sampling a few pages.
+            let words_per_page = {
+                let sample_pages: Vec<usize> = if pages_count >= 4 {
+                    vec![pages_count / 4, pages_count / 2, 3 * pages_count / 4]
+                } else if pages_count >= 1 {
+                    vec![0]
+                } else {
+                    vec![]
+                };
+                let mut total_words = 0usize;
+                let mut sample_count = 0usize;
+                for &page in &sample_pages {
+                    if let Some((words, _)) = doc.words(Location::Exact(page)) {
+                        total_words += words.len();
+                        sample_count += 1;
+                    }
+                }
+                if sample_count > 0 {
+                    total_words as f32 / sample_count as f32
+                } else {
+                    250.0
+                }
+            };
+
             println!("{}", info.file.path.display());
 
             hub.send(Event::Update(UpdateMode::Partial)).ok();
@@ -412,6 +441,9 @@ impl Reader {
                 finished: false,
                 light_adjust: None,
                 suppress_next_gesture: false,
+                session_start: Local::now().naive_local(),
+                start_page: current_page,
+                words_per_page,
             })
         })
     }
@@ -479,6 +511,9 @@ impl Reader {
             finished: false,
             light_adjust: None,
             suppress_next_gesture: false,
+            session_start: Local::now().naive_local(),
+            start_page: current_page,
+            words_per_page: 250.0,
         }
     }
 
@@ -2691,6 +2726,25 @@ impl Reader {
 
             context.library.sync_reader_info(&self.info.file.path, r);
         }
+
+        // Record reading session.
+        let session = ReadingSession {
+            start: self.session_start,
+            end: Local::now().naive_local(),
+            book_title: self.info.title.clone(),
+            book_path: self.info.file.path.clone(),
+            start_page: self.start_page,
+            end_page: self.current_page,
+            pages_count: self.pages_count,
+            page_turns: self.page_turns,
+            words_per_page: self.words_per_page,
+        };
+        context.reading_stats.record_session(session);
+
+        // Reset for next session (e.g. after suspend/resume).
+        self.session_start = Local::now().naive_local();
+        self.start_page = self.current_page;
+        self.page_turns = 0;
     }
 
     fn scale_page(&mut self, center: Point, factor: f32, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {

@@ -43,6 +43,7 @@ pub mod sketch;
 pub mod touch_events;
 pub mod rotation_values;
 pub mod battery_stats_view;
+pub mod reading_stats_view;
 
 use std::ops::{Deref, DerefMut};
 use std::time::{Instant, Duration};
@@ -440,6 +441,7 @@ pub enum ViewId {
     SubMenu(u8),
     BluetoothDeviceMenu,
     BatteryStatsView,
+    ReadingStatsView,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -513,6 +515,7 @@ pub enum EntryId {
     About,
     SystemInfo,
     BatteryStats,
+    ReadingStats,
     LoadLibrary(usize),
     Load(PathBuf),
     Flush,
