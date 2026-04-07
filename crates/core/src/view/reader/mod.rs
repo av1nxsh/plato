@@ -311,6 +311,10 @@ impl Reader {
                 doc.set_ignore_document_css(true);
             }
 
+            if settings.reader.dialogue_color_enabled {
+                doc.set_dialogue_color(Some(settings.reader.dialogue_color));
+            }
+
             let first_location = doc.resolve_location(Location::Exact(0))?;
 
             let mut view_port = ViewPort::default();

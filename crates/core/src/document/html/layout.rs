@@ -28,6 +28,9 @@ pub struct DrawState {
     pub max_column_widths: Vec<i32>,
     pub column_widths: Vec<i32>,
     pub center_table: bool,
+    pub dialogue_color: Option<Color>,
+    pub dialogue_color_override: Option<Color>,
+    pub prev_paragraph_open_quote: bool,
 }
 
 impl Default for DrawState {
@@ -40,6 +43,9 @@ impl Default for DrawState {
             max_column_widths: Vec::new(),
             column_widths: Vec::new(),
             center_table: false,
+            dialogue_color: None,
+            dialogue_color_override: None,
+            prev_paragraph_open_quote: false,
         }
     }
 }

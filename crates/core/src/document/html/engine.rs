@@ -7,6 +7,7 @@ use paragraph_breaker::{total_fit, standard_fit};
 use xi_unicode::LineBreakIterator;
 use percent_encoding::percent_decode_str;
 use septem::Roman;
+use crate::color::Color;
 use crate::helpers::{Normalize, decode_entities};
 use crate::framebuffer::{Framebuffer, Pixmap};
 use crate::font::{FontOpener, FontFamily};
@@ -38,6 +39,17 @@ const DEFAULT_HEIGHT: u32 = 1872;
 
 pub type Page = Vec<DrawCommand>;
 
+const OPENING_QUOTES: &[char] = &['"', '\'', '\u{201C}', '\u{2018}', '\u{00AB}'];
+const CLOSING_QUOTES: &[char] = &['"', '\'', '\u{201D}', '\u{2019}', '\u{00BB}'];
+
+fn dialogue_quote_state(node: NodeRef) -> (bool, bool) {
+    let text = node.text();
+    let trimmed = text.trim();
+    let starts_open = trimmed.starts_with(OPENING_QUOTES);
+    let ends_close = trimmed.ends_with(CLOSING_QUOTES);
+    (starts_open, ends_close)
+}
+
 pub trait ResourceFetcher {
     fn fetch(&mut self, name: &str) -> Result<Vec<u8>, Error>;
 }
@@ -62,6 +74,8 @@ pub struct Engine {
     pub dims: (u32, u32),
     // Device DPI.
     pub dpi: u16,
+    // Color for multi-paragraph dialogue continuation, or None if disabled.
+    pub dialogue_color: Option<Color>,
 }
 
 impl Engine {
@@ -79,6 +93,7 @@ impl Engine {
             line_height,
             dims: (DEFAULT_WIDTH, DEFAULT_HEIGHT),
             dpi: DEFAULT_DPI,
+            dialogue_color: None,
         }
     }
 
@@ -95,6 +110,10 @@ impl Engine {
 
     pub fn set_stretch_tolerance(&mut self, stretch_tolerance: f32) {
         self.stretch_tolerance = stretch_tolerance;
+    }
+
+    pub fn set_dialogue_color(&mut self, color: Option<Color>) {
+        self.dialogue_color = color;
     }
 
     pub fn set_margin(&mut self, margin: &Edge) {
@@ -434,6 +453,9 @@ impl Engine {
                     let is_list_item = node.tag_name() == Some("li");
                     let mut index = 0;
 
+                    draw_state.prev_paragraph_open_quote = false;
+                    draw_state.dialogue_color_override = None;
+
                     while let Some(child) = iter.next() {
                         if iter.peek().is_none() {
                             inner_loop_context.is_last = true;
@@ -443,6 +465,18 @@ impl Engine {
 
                         if is_list_item || child.is_wrapper() {
                             inner_loop_context.index = loop_context.index;
+                        }
+
+                        if draw_state.dialogue_color.is_some() && !child.is_wrapper() {
+                            let (starts_open, ends_close) = dialogue_quote_state(child);
+                            if starts_open && draw_state.prev_paragraph_open_quote {
+                                draw_state.dialogue_color_override = draw_state.dialogue_color;
+                            } else {
+                                draw_state.dialogue_color_override = None;
+                            }
+                            draw_state.prev_paragraph_open_quote = starts_open && !ends_close;
+                        } else {
+                            draw_state.dialogue_color_override = None;
                         }
 
                         let artifact = self.build_display_list(child, &style, &inner_loop_context, stylesheet, root_data, resource_fetcher, draw_state, display_list);
@@ -496,6 +530,13 @@ impl Engine {
                         },
                         Some(kind) => format_list_prefix(kind, loop_context.index),
                     };
+                    if let Some(override_color) = draw_state.dialogue_color_override {
+                        for inline in &mut inlines {
+                            if let InlineMaterial::Text(ref mut tm) = inline {
+                                tm.style.color = override_color;
+                            }
+                        }
+                    }
                     self.place_paragraphs(&inlines, &style, root_data, &markers, resource_fetcher, draw_state, &mut rects, display_list);
                 }
             } else {

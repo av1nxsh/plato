@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use fxhash::FxHashMap;
 use anyhow::Error;
+use crate::color::Color;
 use crate::framebuffer::Pixmap;
 use crate::helpers::{Normalize, decode_entities};
 use crate::document::{Document, Location, TextLocation, TocEntry, BoundedText};
@@ -223,6 +224,7 @@ impl HtmlDocument {
         let loop_context = LoopContext::default();
         let mut draw_state = DrawState {
             position: rect.min,
+            dialogue_color: self.engine.dialogue_color,
             .. Default::default()
         };
 
@@ -418,6 +420,11 @@ impl Document for HtmlDocument {
 
     fn set_ignore_document_css(&mut self, ignore: bool) {
         self.ignore_document_css = ignore;
+        self.pages.clear();
+    }
+
+    fn set_dialogue_color(&mut self, color: Option<Color>) {
+        self.engine.set_dialogue_color(color);
         self.pages.clear();
     }
 
