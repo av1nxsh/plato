@@ -1,13 +1,19 @@
 use std::mem::{self, MaybeUninit};
 use std::ptr;
 use std::slice;
-use std::thread;
-use std::io::Read;
+use std::thread::{self, JoinHandle};
+use std::io::{Read, BufRead, BufReader};
 use std::fs::File;
 use std::sync::mpsc::{self, Sender, Receiver};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::os::unix::io::AsRawFd;
 use std::ffi::CString;
+use std::collections::HashMap;
+use std::time::Duration;
+use std::process::Command;
 use fxhash::FxHashMap;
+use log::{info, warn, debug, error, trace};
 use crate::framebuffer::Display;
 use crate::settings::ButtonScheme;
 use crate::device::CURRENT_DEVICE;
@@ -63,6 +69,12 @@ pub const BTN_TOUCH: u16 = 330;
 // software toggles within this design
 pub const KEY_ROTATE_DISPLAY: u16 = 0xffff;
 pub const KEY_BUTTON_SCHEME: u16 = 0xfffe;
+pub const KEY_GAMEPAD_A: u16 = 0xfffd;
+pub const KEY_GAMEPAD_B: u16 = 0xfffc;
+pub const KEY_GAMEPAD_X: u16 = 0xfffb;
+pub const KEY_GAMEPAD_Y: u16 = 0xfffa;
+pub const KEY_DPAD_UP: u16 = 0xfff9;
+pub const KEY_DPAD_DOWN: u16 = 0xfff8;
 
 pub const SINGLE_TOUCH_CODES: TouchCodes = TouchCodes {
     pressure: ABS_PRESSURE,
@@ -139,6 +151,12 @@ pub enum ButtonCode {
     Forward,
     Erase,
     Highlight,
+    GamepadA,
+    GamepadB,
+    GamepadX,
+    GamepadY,
+    DpadUp,
+    DpadDown,
     Raw(u16),
 }
 
@@ -152,6 +170,12 @@ impl ButtonCode {
             KEY_FORWARD => resolve_button_direction(LinearDir::Forward, rotation, button_scheme),
             PEN_ERASE => ButtonCode::Erase,
             PEN_HIGHLIGHT => ButtonCode::Highlight,
+            KEY_GAMEPAD_A => ButtonCode::GamepadA,
+            KEY_GAMEPAD_B => ButtonCode::GamepadB,
+            KEY_GAMEPAD_X => ButtonCode::GamepadX,
+            KEY_GAMEPAD_Y => ButtonCode::GamepadY,
+            KEY_DPAD_UP => ButtonCode::DpadUp,
+            KEY_DPAD_DOWN => ButtonCode::DpadDown,
             _ => ButtonCode::Raw(code)
         }
     }
@@ -507,4 +531,211 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
             }
         }
     }
+}
+
+/// Scan /proc/bus/input/devices for Bluetooth HID devices (Bus=0005).
+/// Returns the /dev/input/eventN paths for any found devices.
+fn find_bt_input_devices() -> Vec<String> {
+    let mut devices = Vec::new();
+    let file = match File::open("/proc/bus/input/devices") {
+        Ok(f) => f,
+        Err(_) => return devices,
+    };
+    let reader = BufReader::new(file);
+    let mut is_bluetooth = false;
+    for line in reader.lines().flatten() {
+        if line.starts_with("I:") {
+            is_bluetooth = line.contains("Bus=0005");
+        } else if is_bluetooth && line.starts_with("H:") {
+            for token in line.split_whitespace() {
+                if let Some(num) = token.strip_prefix("event") {
+                    devices.push(format!("/dev/input/event{}", num));
+                }
+            }
+        } else if line.is_empty() {
+            is_bluetooth = false;
+        }
+    }
+    devices
+}
+
+/// Spawn a thread that enables Bluetooth (if an address is provided) and
+/// monitors for Bluetooth input devices, translating their key events into
+/// page-turn events via `raw_sender`.
+///
+/// `key_map` maps raw BT key codes to Plato key codes (e.g. KEY_LEFT → KEY_BACKWARD).
+/// `cancel` can be set to `true` to stop the thread.
+/// `wake` can be set to `true` to reset the backoff (e.g. after pairing a new device).
+/// `bt_address` if provided, runs bt-enable.sh with the address before monitoring.
+pub fn bt_input_thread(
+    raw_sender: Sender<InputEvent>,
+    key_map: HashMap<u16, u16>,
+    cancel: Arc<AtomicBool>,
+    wake: Arc<AtomicBool>,
+    bt_address: Option<String>,
+) -> JoinHandle<()> {
+    const MAX_BACKOFF_SECS: u64 = 30;
+    const POLL_TIMEOUT_MS: i32 = 5000;
+
+    thread::spawn(move || {
+        info!("Bluetooth input thread started");
+
+        // Run bt-enable.sh synchronously before polling, so the adapter is
+        // ready before we start looking for devices.
+        if let Some(ref addr) = bt_address {
+            info!("Enabling Bluetooth adapter (address: {})", addr);
+            match Command::new("scripts/bt-enable.sh").arg(addr).status() {
+                Ok(s) if s.success() => info!("Bluetooth adapter enabled successfully"),
+                Ok(s) => warn!("bt-enable.sh exited with status: {}", s),
+                Err(e) => error!("Failed to run bt-enable.sh: {}", e),
+            }
+        } else {
+            info!("Enabling Bluetooth adapter (no saved address)");
+            match Command::new("scripts/bt-enable.sh").status() {
+                Ok(s) if s.success() => info!("Bluetooth adapter enabled successfully"),
+                Ok(s) => warn!("bt-enable.sh exited with status: {}", s),
+                Err(e) => error!("Failed to run bt-enable.sh: {}", e),
+            }
+        }
+
+        let mut backoff_secs: u64 = 2;
+
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                info!("Bluetooth input thread cancelled");
+                return;
+            }
+
+            // Check if the UI wants us to wake up (e.g. after pairing)
+            if wake.swap(false, Ordering::Acquire) {
+                debug!("Bluetooth input thread: wake signal received, resetting backoff");
+                backoff_secs = 2;
+            }
+
+            let bt_devices = find_bt_input_devices();
+            if bt_devices.is_empty() {
+                debug!("No Bluetooth devices found, backing off {}s", backoff_secs);
+                // Sleep in 1s increments so we can respond to cancel/wake promptly
+                for _ in 0..backoff_secs {
+                    if cancel.load(Ordering::Acquire) {
+                        info!("Bluetooth input thread cancelled during backoff");
+                        return;
+                    }
+                    if wake.swap(false, Ordering::Acquire) {
+                        debug!("Bluetooth input thread: wake signal during backoff");
+                        backoff_secs = 2;
+                        break;
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+                continue;
+            }
+
+            backoff_secs = 2;
+
+            let mut files = Vec::new();
+            let mut pfds = Vec::new();
+
+            for path in &bt_devices {
+                match File::open(path) {
+                    Ok(file) => {
+                        let fd = file.as_raw_fd();
+                        pfds.push(libc::pollfd {
+                            fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        });
+                        files.push(file);
+                        info!("Opened BT input device: {}", path);
+                    }
+                    Err(e) => {
+                        error!("Can't open BT input device {}: {}", path, e);
+                    }
+                }
+            }
+
+            if files.is_empty() {
+                debug!("All BT device opens failed, backing off {}s", backoff_secs);
+                for _ in 0..backoff_secs {
+                    if cancel.load(Ordering::Acquire) {
+                        info!("Bluetooth input thread cancelled during backoff");
+                        return;
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+                continue;
+            }
+
+            info!("Bluetooth input: monitoring {} device(s)", files.len());
+
+            // Poll loop for BT devices
+            'poll: loop {
+                if cancel.load(Ordering::Acquire) {
+                    info!("Bluetooth input thread cancelled during poll");
+                    return;
+                }
+
+                let ret = unsafe {
+                    libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, POLL_TIMEOUT_MS)
+                };
+                if ret < 0 {
+                    warn!("Bluetooth input: poll error (ret={})", ret);
+                    break;
+                }
+                if ret == 0 {
+                    // Timeout: check if devices are still present
+                    trace!("Bluetooth input: poll timeout, rescanning devices");
+                    let current = find_bt_input_devices();
+                    let still_valid = bt_devices.iter().all(|d| current.contains(d));
+                    if !still_valid {
+                        warn!("Bluetooth input: device disconnected");
+                        break;
+                    }
+                    continue;
+                }
+                for (pfd, mut file) in pfds.iter().zip(&files) {
+                    if pfd.revents & libc::POLLIN != 0 {
+                        let mut input_event = MaybeUninit::<InputEvent>::uninit();
+                        unsafe {
+                            let event_slice = slice::from_raw_parts_mut(
+                                input_event.as_mut_ptr() as *mut u8,
+                                mem::size_of::<InputEvent>(),
+                            );
+                            if file.read_exact(event_slice).is_err() {
+                                warn!("Bluetooth input: read error, breaking poll loop");
+                                break 'poll;
+                            }
+                            let evt = input_event.assume_init();
+                            if evt.kind == EV_KEY {
+                                debug!("BT key event: code={}, value={}", evt.code, evt.value);
+                                if let Some(&mapped_code) = key_map.get(&evt.code) {
+                                    let translated = InputEvent {
+                                        time: evt.time,
+                                        kind: EV_KEY,
+                                        code: mapped_code,
+                                        value: evt.value,
+                                    };
+                                    if raw_sender.send(translated).is_err() {
+                                        info!("Bluetooth input: main channel closed, exiting");
+                                        return;
+                                    }
+                                }
+                            } else if evt.kind == EV_SYN {
+                                raw_sender.send(evt).ok();
+                            }
+                        }
+                    }
+                    if pfd.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+                        warn!("Bluetooth input: POLLERR/POLLHUP on device fd");
+                        break 'poll;
+                    }
+                }
+            }
+
+            info!("Bluetooth input: reconnecting...");
+            thread::sleep(Duration::from_secs(2));
+        }
+    })
 }

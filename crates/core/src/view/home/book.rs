@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use crate::device::CURRENT_DEVICE;
 use crate::framebuffer::{Framebuffer, UpdateMode};
-use crate::view::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData, THICKNESS_SMALL};
+use crate::view::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData, THICKNESS_SMALL, THICKNESS_LARGE};
 use crate::font::{MD_TITLE, MD_AUTHOR, MD_YEAR, MD_KIND, MD_SIZE};
 use crate::color::{BLACK, WHITE, READING_PROGRESS};
-use crate::color::{TEXT_NORMAL, TEXT_INVERTED_HARD};
+use crate::color::{TEXT_NORMAL, TEXT_INVERTED_HARD, TEXT_BUMP_SMALL};
 use crate::gesture::GestureEvent;
 use crate::metadata::{Info, Status};
 use crate::settings::{FirstColumn, SecondColumn};
@@ -27,6 +27,7 @@ pub struct Book {
     second_column: SecondColumn,
     preview_path: Option<PathBuf>,
     active: bool,
+    focused: bool,
 }
 
 impl Book {
@@ -42,7 +43,12 @@ impl Book {
             second_column,
             preview_path,
             active: false,
+            focused: false,
         }
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
     }
 }
 
@@ -87,11 +93,21 @@ impl View for Book {
 
         let scheme = if self.active {
             TEXT_INVERTED_HARD
+        } else if self.focused {
+            TEXT_BUMP_SMALL
         } else {
             TEXT_NORMAL
         };
 
         fb.draw_rectangle(&self.rect, scheme[0]);
+
+        if self.focused && !self.active {
+            let border_thickness = scale_by_dpi(THICKNESS_LARGE, dpi) as u16;
+            fb.draw_rectangle_outline(&self.rect, &BorderSpec {
+                thickness: border_thickness,
+                color: BLACK,
+            });
+        }
 
         let (title, author) = if self.first_column == FirstColumn::TitleAndAuthor {
             (self.info.title(), self.info.author.as_str())

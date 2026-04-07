@@ -26,6 +26,7 @@ use self::djvu::DjvuOpener;
 use self::pdf::PdfOpener;
 use self::epub::EpubDocument;
 use self::html::HtmlDocument;
+use crate::color::Color;
 use crate::geom::{Boundary, CycleDir};
 use crate::metadata::{TextAlign, Annotation};
 use crate::framebuffer::Pixmap;
@@ -110,6 +111,7 @@ pub trait Document: Send+Sync {
     fn set_hyphen_penalty(&mut self, hyphen_penalty: i32);
     fn set_stretch_tolerance(&mut self, stretch_tolerance: f32);
     fn set_ignore_document_css(&mut self, ignore: bool);
+    fn set_dialogue_color(&mut self, _color: Option<Color>) {}
 
     fn title(&self) -> Option<String>;
     fn author(&self) -> Option<String>;

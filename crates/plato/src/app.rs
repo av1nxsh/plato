@@ -6,6 +6,9 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use log::{info, warn, error};
 use plato_core::anyhow::{Error, Context as ResultExt, format_err};
 use plato_core::chrono::Local;
 use plato_core::framebuffer::{Framebuffer, KoboFramebuffer1, KoboFramebuffer2, UpdateMode};
@@ -20,9 +23,11 @@ use plato_core::view::calculator::Calculator;
 use plato_core::view::sketch::Sketch;
 use plato_core::view::touch_events::TouchEvents;
 use plato_core::view::rotation_values::RotationValues;
+use plato_core::view::battery_stats_view::BatteryStatsView;
+use plato_core::battery_stats::BatteryEventKind;
 use plato_core::document::sys_info_as_html;
-use plato_core::input::{DeviceEvent, PowerSource, ButtonCode, ButtonStatus, VAL_RELEASE, VAL_PRESS};
-use plato_core::input::{raw_events, device_events, usb_events, display_rotate_event, button_scheme_event};
+use plato_core::input::{DeviceEvent, PowerSource, ButtonCode, ButtonStatus, VAL_RELEASE, VAL_PRESS, KEY_FORWARD, KEY_BACKWARD, KEY_GAMEPAD_A, KEY_GAMEPAD_B, KEY_GAMEPAD_X, KEY_GAMEPAD_Y, KEY_DPAD_UP, KEY_DPAD_DOWN, InputEvent};
+use plato_core::input::{raw_events, device_events, usb_events, display_rotate_event, button_scheme_event, bt_input_thread};
 use plato_core::gesture::{GestureEvent, gesture_events};
 use plato_core::helpers::{load_toml, save_toml};
 use plato_core::settings::{ButtonScheme, Settings, SETTINGS_PATH, RotationLock, IntermKind};
@@ -86,7 +91,7 @@ struct HistoryItem {
 
 fn build_context(fb: Box<dyn Framebuffer>) -> Result<Context, Error> {
     let rtc = Rtc::new(RTC_DEVICE)
-                  .map_err(|e| eprintln!("Can't open RTC device: {:#}.", e))
+                  .map_err(|e| error!("Can't open RTC device: {:#}", e))
                   .ok();
     let path = Path::new(SETTINGS_PATH);
     let mut settings = if path.exists() {
@@ -143,9 +148,14 @@ fn schedule_task(id: TaskId, event: Event, delay: Duration, hub: &Sender<Event>,
     });
 }
 
-fn resume(id: TaskId, tasks: &mut Vec<Task>, view: &mut dyn View, hub: &Sender<Event>, rq: &mut RenderQueue, context: &mut Context) {
+fn resume(id: TaskId, tasks: &mut Vec<Task>, view: &mut dyn View, hub: &Sender<Event>, rq: &mut RenderQueue, context: &mut Context,
+          raw_sender: &Sender<InputEvent>, bt_cancel: &mut Option<Arc<AtomicBool>>, bt_wake: &Arc<AtomicBool>) {
     if id == TaskId::Suspend {
         tasks.retain(|task| task.id != TaskId::Suspend);
+        context.battery_stats.record(
+            context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
+            BatteryEventKind::Resume,
+        );
         if context.settings.frontlight {
             let levels = context.settings.frontlight_levels;
             context.frontlight.set_warmth(levels.warmth);
@@ -155,6 +165,14 @@ fn resume(id: TaskId, tasks: &mut Vec<Task>, view: &mut dyn View, hub: &Sender<E
             Command::new("scripts/wifi-enable.sh")
                     .status()
                     .ok();
+        }
+        if CURRENT_DEVICE.has_bluetooth() && context.settings.bluetooth {
+            info!("Resuming: re-spawning Bluetooth input thread");
+            let key_map = build_bt_key_map(&context.settings);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let addr = context.settings.bluetooth_device_address.clone();
+            bt_input_thread(raw_sender.clone(), key_map, cancel.clone(), bt_wake.clone(), addr);
+            *bt_cancel = Some(cancel);
         }
     }
     if id == TaskId::Suspend || id == TaskId::PrepareSuspend {
@@ -170,6 +188,10 @@ fn resume(id: TaskId, tasks: &mut Vec<Task>, view: &mut dyn View, hub: &Sender<E
 }
 
 fn power_off(view: &mut dyn View, history: &mut Vec<HistoryItem>, updating: &mut Vec<UpdateData>, context: &mut Context) {
+    context.battery_stats.record(
+        context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
+        BatteryEventKind::PowerOff,
+    );
     let (tx, _rx) = mpsc::channel();
     view.handle_event(&Event::Back, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), context);
     while let Some(mut item) = history.pop() {
@@ -198,6 +220,51 @@ fn set_wifi(enable: bool, context: &mut Context) {
     }
 }
 
+fn set_bluetooth(enable: bool, context: &mut Context, raw_sender: &Sender<InputEvent>,
+                  bt_cancel: &mut Option<Arc<AtomicBool>>, bt_wake: &Arc<AtomicBool>) {
+    if context.settings.bluetooth == enable {
+        return;
+    }
+    context.settings.bluetooth = enable;
+    if enable {
+        info!("Enabling Bluetooth");
+        let key_map = build_bt_key_map(&context.settings);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let addr = context.settings.bluetooth_device_address.clone();
+        bt_input_thread(raw_sender.clone(), key_map, cancel.clone(), bt_wake.clone(), addr);
+        *bt_cancel = Some(cancel);
+    } else {
+        info!("Disabling Bluetooth");
+        if let Some(cancel) = bt_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        match Command::new("scripts/bt-disable.sh").status() {
+            Ok(s) if s.success() => info!("Bluetooth disabled successfully"),
+            Ok(s) => warn!("bt-disable.sh exited with status: {}", s),
+            Err(e) => error!("Failed to run bt-disable.sh: {}", e),
+        }
+    }
+}
+
+fn build_bt_key_map(settings: &Settings) -> std::collections::HashMap<u16, u16> {
+    let mut map = std::collections::HashMap::new();
+    for (&code, action) in &settings.bluetooth_key_map {
+        let target = match action.as_str() {
+            "forward" => KEY_FORWARD,
+            "backward" => KEY_BACKWARD,
+            "gamepad-a" => KEY_GAMEPAD_A,
+            "gamepad-b" => KEY_GAMEPAD_B,
+            "gamepad-x" => KEY_GAMEPAD_X,
+            "gamepad-y" => KEY_GAMEPAD_Y,
+            "dpad-up" => KEY_DPAD_UP,
+            "dpad-down" => KEY_DPAD_DOWN,
+            _ => continue,
+        };
+        map.insert(code, target);
+    }
+    map
+}
+
 #[derive(PartialEq)]
 enum ExitStatus {
     Quit,
@@ -208,6 +275,9 @@ enum ExitStatus {
 pub fn run() -> Result<(), Error> {
     let mut inactive_since = Instant::now();
     let mut exit_status = ExitStatus::Quit;
+    let mut bt_cancel: Option<Arc<AtomicBool>> = None;
+    let bt_wake = Arc::new(AtomicBool::new(false));
+    let bt_busy = Arc::new(AtomicBool::new(false));
 
     let mut fb: Box<dyn Framebuffer> = if CURRENT_DEVICE.mark() != 8 {
         Box::new(KoboFramebuffer1::new(FB_DEVICE).context("can't create framebuffer")?)
@@ -254,6 +324,15 @@ pub fn run() -> Result<(), Error> {
     let (raw_sender, raw_receiver) = raw_events(paths);
     let touch_screen = gesture_events(device_events(raw_receiver, context.display, context.settings.button_scheme));
     let usb_port = usb_events();
+
+    if CURRENT_DEVICE.has_bluetooth() && context.settings.bluetooth {
+        info!("Starting Bluetooth input thread on startup");
+        let key_map = build_bt_key_map(&context.settings);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let addr = context.settings.bluetooth_device_address.clone();
+        bt_input_thread(raw_sender.clone(), key_map, cancel.clone(), bt_wake.clone(), addr);
+        bt_cancel = Some(cancel);
+    }
 
     let (tx, rx) = mpsc::channel();
     let tx2 = tx.clone();
@@ -334,6 +413,12 @@ pub fn run() -> Result<(), Error> {
                   BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);
     tx.send(Event::WakeUp).ok();
 
+    // Record power-on battery sample.
+    context.battery_stats.record(
+        context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
+        BatteryEventKind::PowerOn,
+    );
+
     while let Ok(evt) = rx.recv() {
         match evt {
             Event::Device(de) => {
@@ -344,9 +429,9 @@ pub fn run() -> Result<(), Error> {
                         }
 
                         if tasks.iter().any(|task| task.id == TaskId::PrepareSuspend) {
-                            resume(TaskId::PrepareSuspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                            resume(TaskId::PrepareSuspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
                         } else if tasks.iter().any(|task| task.id == TaskId::Suspend) {
-                            resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                            resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
                         } else {
                             view.handle_event(&Event::Suspend, &tx, &mut bus, &mut rq, &mut context);
                             let interm = Intermission::new(context.fb.rect(), IntermKind::Suspend, &context);
@@ -359,9 +444,9 @@ pub fn run() -> Result<(), Error> {
                     DeviceEvent::Button { code: ButtonCode::Forward, status: ButtonStatus::Released, .. } |
                     DeviceEvent::Button { code: ButtonCode::Backward, status: ButtonStatus::Released, .. } => {
                         if tasks.iter().any(|task| task.id == TaskId::PrepareSuspend) {
-                            resume(TaskId::PrepareSuspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                            resume(TaskId::PrepareSuspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
                         } else if tasks.iter().any(|task| task.id == TaskId::Suspend) {
-                            resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                            resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
                         } else {
                             handle_event(view.as_mut(), &evt, &tx, &mut bus, &mut rq, &mut context);
                         }
@@ -401,9 +486,9 @@ pub fn run() -> Result<(), Error> {
                         }
 
                         if tasks.iter().any(|task| task.id == TaskId::PrepareSuspend) {
-                            resume(TaskId::PrepareSuspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                            resume(TaskId::PrepareSuspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
                         } else if tasks.iter().any(|task| task.id == TaskId::Suspend) {
-                            resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                            resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
                         }
                     },
                     DeviceEvent::NetUp => {
@@ -449,9 +534,9 @@ pub fn run() -> Result<(), Error> {
                             },
                             PowerSource::Host => {
                                 if tasks.iter().any(|task| task.id == TaskId::PrepareSuspend) {
-                                    resume(TaskId::PrepareSuspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                                    resume(TaskId::PrepareSuspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
                                 } else if tasks.iter().any(|task| task.id == TaskId::Suspend) {
-                                    resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                                    resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
                                 }
 
                                 if context.settings.auto_share {
@@ -480,11 +565,11 @@ pub fn run() -> Result<(), Error> {
                             context.shared = false;
                             Command::new("scripts/usb-disable.sh").status().ok();
                             env::set_current_dir(&current_dir)
-                                .map_err(|e| eprintln!("Can't set current directory to {}: {:#}.", current_dir.display(), e))
+                                .map_err(|e| error!("Can't set current directory to {}: {:#}", current_dir.display(), e))
                                 .ok();
                             let path = Path::new(SETTINGS_PATH);
                             if let Ok(settings) = load_toml::<Settings, _>(path)
-                                                            .map_err(|e| eprintln!("Can't load settings: {:#}.", e)) {
+                                                            .map_err(|e| error!("Can't load settings: {:#}", e)) {
                                 context.settings = settings;
                             }
                             if context.settings.wifi {
@@ -496,6 +581,14 @@ pub fn run() -> Result<(), Error> {
                                 let levels = context.settings.frontlight_levels;
                                 context.frontlight.set_warmth(levels.warmth);
                                 context.frontlight.set_intensity(levels.intensity);
+                            }
+                            if CURRENT_DEVICE.has_bluetooth() && context.settings.bluetooth {
+                                info!("Restoring Bluetooth after USB share");
+                                let key_map = build_bt_key_map(&context.settings);
+                                let cancel = Arc::new(AtomicBool::new(false));
+                                let addr = context.settings.bluetooth_device_address.clone();
+                                bt_input_thread(raw_sender.clone(), key_map, cancel.clone(), bt_wake.clone(), addr);
+                                bt_cancel = Some(cancel);
                             }
                             if let Some(index) = locate::<Intermission>(view.as_ref()) {
                                 let rect = *view.child(index).rect();
@@ -516,7 +609,7 @@ pub fn run() -> Result<(), Error> {
                                           BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);
                             if tasks.iter().any(|task| task.id == TaskId::Suspend) {
                                 if !context.covered {
-                                    resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
+                                    resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
                                 }
                             } else {
                                 tx.send(Event::BatteryTick).ok();
@@ -560,6 +653,7 @@ pub fn run() -> Result<(), Error> {
                     continue;
                 }
                 if let Ok(v) = context.battery.capacity().map(|v| v[0]) {
+                    context.battery_stats.record(v, BatteryEventKind::Sample);
                     if v < context.settings.battery.power_off {
                         power_off(view.as_mut(), &mut history, &mut updating, &mut context);
                         exit_status = ExitStatus::PowerOff;
@@ -573,9 +667,13 @@ pub fn run() -> Result<(), Error> {
             },
             Event::PrepareSuspend => {
                 tasks.retain(|task| task.id != TaskId::PrepareSuspend);
+                context.battery_stats.record(
+                    context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
+                    BatteryEventKind::Suspend,
+                );
                 wait_for_all(&mut updating, &mut context);
                 let path = Path::new(SETTINGS_PATH);
-                save_toml(&context.settings, path).map_err(|e| eprintln!("Can't save settings: {:#}.", e)).ok();
+                save_toml(&context.settings, path).map_err(|e| error!("Can't save settings: {:#}", e)).ok();
                 context.library.flush();
 
                 if context.settings.frontlight {
@@ -589,6 +687,17 @@ pub fn run() -> Result<(), Error> {
                             .ok();
                     context.online = false;
                 }
+                if context.settings.bluetooth {
+                    info!("Suspending: cancelling Bluetooth input thread");
+                    if let Some(cancel) = bt_cancel.take() {
+                        cancel.store(true, Ordering::Release);
+                    }
+                    match Command::new("scripts/bt-disable.sh").status() {
+                        Ok(s) if s.success() => info!("Bluetooth disabled for suspend"),
+                        Ok(s) => warn!("bt-disable.sh exited with status: {}", s),
+                        Err(e) => error!("Failed to run bt-disable.sh: {}", e),
+                    }
+                }
                 // https://github.com/koreader/koreader/commit/71afe36
                 schedule_task(TaskId::Suspend, Event::Suspend,
                               SUSPEND_WAIT_DELAY, &tx, &mut tasks);
@@ -597,7 +706,7 @@ pub fn run() -> Result<(), Error> {
                 if context.settings.auto_power_off > 0.0 {
                     context.rtc.iter().for_each(|rtc| {
                         rtc.set_alarm(context.settings.auto_power_off)
-                           .map_err(|e| eprintln!("Can't set alarm: {:#}.", e))
+                           .map_err(|e| error!("Can't set alarm: {:#}", e))
                            .ok();
                     });
                 }
@@ -619,7 +728,7 @@ pub fn run() -> Result<(), Error> {
                     let dur = plato_core::chrono::Duration::seconds((86_400.0 * context.settings.auto_power_off) as i64);
                     if let Some(fired) = context.rtc.as_ref()
                                                 .and_then(|rtc| rtc.alarm()
-                                                                   .map_err(|e| eprintln!("Can't get alarm: {:#}", e))
+                                                                   .map_err(|e| error!("Can't get alarm: {:#}", e))
                                                                    .map(|rwa| !rwa.enabled() ||
                                                                               (rwa.year() <= 1970 &&
                                                                                ((after - before) - dur).num_seconds().abs() < 3))
@@ -631,7 +740,7 @@ pub fn run() -> Result<(), Error> {
                         } else {
                             context.rtc.iter().for_each(|rtc| {
                                 rtc.disable_alarm()
-                                   .map_err(|e| eprintln!("Can't disable alarm: {:#}.", e))
+                                   .map_err(|e| error!("Can't disable alarm: {:#}", e))
                                    .ok();
                             });
                         }
@@ -672,6 +781,17 @@ pub fn run() -> Result<(), Error> {
                             .status()
                             .ok();
                     context.online = false;
+                }
+                if context.settings.bluetooth {
+                    info!("Sharing: cancelling Bluetooth input thread");
+                    if let Some(cancel) = bt_cancel.take() {
+                        cancel.store(true, Ordering::Release);
+                    }
+                    match Command::new("scripts/bt-disable.sh").status() {
+                        Ok(s) if s.success() => info!("Bluetooth disabled for share"),
+                        Ok(s) => warn!("bt-disable.sh exited with status: {}", s),
+                        Err(e) => error!("Failed to run bt-disable.sh: {}", e),
+                    }
                 }
 
                 let interm = Intermission::new(context.fb.rect(), IntermKind::Share, &context);
@@ -778,6 +898,20 @@ pub fn run() -> Result<(), Error> {
                 let html = sys_info_as_html();
                 let r = Reader::from_html(context.fb.rect(), &html, None, &tx, &mut context);
                 let mut next_view = Box::new(r) as Box<dyn View>;
+                transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
+                history.push(HistoryItem {
+                    view,
+                    rotation: context.display.rotation,
+                    monochrome: context.fb.monochrome(),
+                    dithered: context.fb.dithered(),
+                });
+                view = next_view;
+            },
+            Event::Select(EntryId::BatteryStats) => {
+                view.children_mut().retain(|child| !child.is::<Menu>());
+                let mut next_view: Box<dyn View> = Box::new(
+                    BatteryStatsView::new(context.fb.rect(), &mut rq, &mut context)
+                );
                 transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
                 history.push(HistoryItem {
                     view,
@@ -938,6 +1072,165 @@ pub fn run() -> Result<(), Error> {
             Event::Select(EntryId::ToggleWifi) => {
                 set_wifi(!context.settings.wifi, &mut context);
             },
+            Event::Select(EntryId::ToggleBluetooth) => {
+                set_bluetooth(!context.settings.bluetooth, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
+            },
+            Event::Select(EntryId::BluetoothDialog) => {
+                let mut entries: Vec<EntryKind> = context.settings.bluetooth_saved_devices.iter()
+                    .map(|(addr, name)| {
+                        EntryKind::Command(name.clone(),
+                                           EntryId::ConnectBluetoothDevice(addr.clone()))
+                    })
+                    .collect();
+                if !entries.is_empty() {
+                    entries.push(EntryKind::Separator);
+                }
+                entries.push(EntryKind::Command("Scan for Devices".to_string(),
+                                                 EntryId::ScanBluetoothDevices));
+                let target = Rectangle::from_point(context.fb.rect().center());
+                let menu = Menu::new(target, ViewId::BluetoothDeviceMenu,
+                                     MenuKind::Contextual, entries, &mut context);
+                rq.add(RenderData::new(menu.id(), *menu.rect(), UpdateMode::Gui));
+                view.children_mut().push(Box::new(menu) as Box<dyn View>);
+            },
+            Event::Select(EntryId::ConnectBluetoothDevice(ref addr)) => {
+                if bt_busy.load(Ordering::Acquire) {
+                    warn!("Bluetooth operation rejected: already in progress");
+                    let notif = Notification::new("Bluetooth busy, please wait.".to_string(),
+                                                  &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                } else {
+                    let name = context.settings.bluetooth_saved_devices
+                        .get(addr)
+                        .cloned()
+                        .unwrap_or_else(|| addr.clone());
+                    info!("Connecting to Bluetooth device: {} ({})", name, addr);
+                    let notif = Notification::new(format!("Connecting to {}...", name),
+                                                  &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                    context.settings.bluetooth_device_address = Some(addr.clone());
+                    let addr = addr.clone();
+                    let tx_conn = tx.clone();
+                    let busy = bt_busy.clone();
+                    let wake = bt_wake.clone();
+                    busy.store(true, Ordering::Release);
+                    thread::spawn(move || {
+                        let status = Command::new("scripts/bt-enable.sh")
+                                             .arg(&addr)
+                                             .status();
+                        let msg = match status {
+                            Ok(s) if s.success() => {
+                                info!("Connected to Bluetooth device: {}", name);
+                                wake.store(true, Ordering::Release);
+                                format!("Connected to {}.", name)
+                            },
+                            Ok(s) => {
+                                warn!("Failed to connect to {}: exit status {}", name, s);
+                                format!("Failed to connect to {}.", name)
+                            },
+                            Err(e) => {
+                                error!("bt-enable.sh failed for {}: {}", name, e);
+                                format!("Failed to connect to {}.", name)
+                            },
+                        };
+                        busy.store(false, Ordering::Release);
+                        tx_conn.send(Event::Notify(msg)).ok();
+                    });
+                }
+            },
+            Event::Select(EntryId::ScanBluetoothDevices) => {
+                if bt_busy.load(Ordering::Acquire) {
+                    warn!("Bluetooth scan rejected: operation already in progress");
+                    let notif = Notification::new("Bluetooth busy, please wait.".to_string(),
+                                                  &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                } else {
+                    info!("Starting Bluetooth device scan");
+                    let notif = Notification::new("Scanning for devices...".to_string(),
+                                                  &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                    let tx_scan = tx.clone();
+                    let busy = bt_busy.clone();
+                    busy.store(true, Ordering::Release);
+                    thread::spawn(move || {
+                        let output = Command::new("scripts/bt-scan.sh")
+                                             .output()
+                                             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                                             .unwrap_or_default();
+                        let devices: Vec<(String, String)> = output.lines()
+                            .filter_map(|line| {
+                                let mut parts = line.splitn(2, '\t');
+                                let addr = parts.next()?.to_string();
+                                let name = parts.next()?.to_string();
+                                if name.is_empty() { None } else { Some((addr, name)) }
+                            })
+                            .collect();
+                        info!("Bluetooth scan found {} device(s)", devices.len());
+                        busy.store(false, Ordering::Release);
+                        tx_scan.send(Event::BluetoothDevices(devices)).ok();
+                    });
+                }
+            },
+            Event::BluetoothDevices(ref devices) => {
+                if devices.is_empty() {
+                    let notif = Notification::new("No devices found.".to_string(),
+                                                  &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                } else {
+                    let entries: Vec<EntryKind> = devices.iter().map(|(addr, name)| {
+                        EntryKind::Command(name.clone(),
+                                           EntryId::PairBluetoothDevice(addr.clone(), name.clone()))
+                    }).collect();
+                    let target = Rectangle::from_point(context.fb.rect().center());
+                    let menu = Menu::new(target, ViewId::BluetoothDeviceMenu,
+                                         MenuKind::Contextual, entries, &mut context);
+                    rq.add(RenderData::new(menu.id(), *menu.rect(), UpdateMode::Gui));
+                    view.children_mut().push(Box::new(menu) as Box<dyn View>);
+                }
+            },
+            Event::Select(EntryId::PairBluetoothDevice(ref addr, ref name)) => {
+                if bt_busy.load(Ordering::Acquire) {
+                    warn!("Bluetooth pair rejected: operation already in progress");
+                    let notif = Notification::new("Bluetooth busy, please wait.".to_string(),
+                                                  &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                } else {
+                    info!("Pairing Bluetooth device: {} ({})", name, addr);
+                    let notif = Notification::new(format!("Pairing {}...", name),
+                                                  &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                    context.settings.bluetooth_device_address = Some(addr.clone());
+                    context.settings.bluetooth_saved_devices.insert(addr.clone(), name.clone());
+                    let addr = addr.clone();
+                    let name = name.clone();
+                    let tx_pair = tx.clone();
+                    let busy = bt_busy.clone();
+                    let wake = bt_wake.clone();
+                    busy.store(true, Ordering::Release);
+                    thread::spawn(move || {
+                        let status = Command::new("scripts/bt-pair.sh")
+                                             .arg(&addr)
+                                             .status();
+                        let msg = match status {
+                            Ok(s) if s.success() => {
+                                info!("Paired with Bluetooth device: {} ({})", name, addr);
+                                wake.store(true, Ordering::Release);
+                                format!("Paired with {}.", name)
+                            },
+                            Ok(s) => {
+                                warn!("Failed to pair with {} ({}): exit status {}", name, addr, s);
+                                format!("Failed to pair with {}.", name)
+                            },
+                            Err(e) => {
+                                error!("bt-pair.sh failed for {} ({}): {}", name, addr, e);
+                                format!("Failed to pair with {}.", name)
+                            },
+                        };
+                        busy.store(false, Ordering::Release);
+                        tx_pair.send(Event::Notify(msg)).ok();
+                    });
+                }
+            },
             Event::Select(EntryId::TakeScreenshot) => {
                 let name = Local::now().format("screenshot-%Y%m%d_%H%M%S.png");
                 let msg = match context.fb.save(&name.to_string()) {
@@ -1002,6 +1295,18 @@ pub fn run() -> Result<(), Error> {
     if tasks.iter().all(|task| task.id != TaskId::Suspend) {
         if context.settings.frontlight {
             context.settings.frontlight_levels = context.frontlight.levels();
+        }
+    }
+
+    if let Some(cancel) = bt_cancel.take() {
+        info!("Exiting: cancelling Bluetooth input thread");
+        cancel.store(true, Ordering::Release);
+    }
+    if context.settings.bluetooth {
+        match Command::new("scripts/bt-disable.sh").status() {
+            Ok(s) if s.success() => info!("Bluetooth disabled on exit"),
+            Ok(s) => warn!("bt-disable.sh exited with status: {} on exit", s),
+            Err(e) => error!("Failed to run bt-disable.sh on exit: {}", e),
         }
     }
 

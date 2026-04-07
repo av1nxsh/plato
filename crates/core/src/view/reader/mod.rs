@@ -93,6 +93,8 @@ pub struct Reader {
     reflowable: bool,
     ephemeral: bool,
     finished: bool,
+    light_adjust: Option<LightAdjust>,
+    suppress_next_gesture: bool,
 }
 
 #[derive(Debug)]
@@ -119,6 +121,20 @@ enum State {
     Idle,
     Selection(i32),
     AdjustSelection,
+    AdjustingLight(i32),
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum LightAdjustSide {
+    Intensity,
+    Warmth,
+}
+
+#[derive(Debug)]
+struct LightAdjust {
+    side: LightAdjustSide,
+    start: Point,
+    initial_value: f32,
 }
 
 #[derive(Debug)]
@@ -295,6 +311,10 @@ impl Reader {
                 doc.set_ignore_document_css(true);
             }
 
+            if settings.reader.dialogue_color_enabled {
+                doc.set_dialogue_color(Some(settings.reader.dialogue_color));
+            }
+
             let first_location = doc.resolve_location(Location::Exact(0))?;
 
             let mut view_port = ViewPort::default();
@@ -390,6 +410,8 @@ impl Reader {
                 ephemeral: false,
                 reflowable,
                 finished: false,
+                light_adjust: None,
+                suppress_next_gesture: false,
             })
         })
     }
@@ -455,6 +477,8 @@ impl Reader {
             ephemeral: true,
             reflowable: true,
             finished: false,
+            light_adjust: None,
+            suppress_next_gesture: false,
         }
     }
 
@@ -2705,6 +2729,11 @@ impl View for Reader {
                 hub.send(Event::Select(EntryId::Rotate(n))).ok();
                 true
             },
+            Event::Gesture(GestureEvent::Swipe { .. }) |
+            Event::Gesture(GestureEvent::Tap(..)) if self.suppress_next_gesture => {
+                self.suppress_next_gesture = false;
+                true
+            },
             Event::Gesture(GestureEvent::Swipe { dir, start, end }) if self.rect.includes(start) => {
                 match self.view_port.zoom_mode {
                     ZoomMode::FitToPage | ZoomMode::FitToWidth => {
@@ -2837,6 +2866,22 @@ impl View for Reader {
                 self.toggle_bars(None, hub, rq, context);
                 true
             },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::GamepadA, status: ButtonStatus::Pressed, .. }) => {
+                self.go_to_neighbor(CycleDir::Next, hub, rq, context);
+                true
+            },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::GamepadY, status: ButtonStatus::Pressed, .. }) => {
+                self.go_to_neighbor(CycleDir::Previous, hub, rq, context);
+                true
+            },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::GamepadX, status: ButtonStatus::Pressed, .. }) => {
+                self.go_to_chapter(CycleDir::Previous, hub, rq, context);
+                true
+            },
+            Event::Device(DeviceEvent::Button { code: ButtonCode::GamepadB, status: ButtonStatus::Pressed, .. }) => {
+                self.go_to_chapter(CycleDir::Next, hub, rq, context);
+                true
+            },
             Event::Gesture(GestureEvent::HoldButtonShort(code, ..)) => {
                 match code {
                     ButtonCode::Backward => self.go_to_chapter(CycleDir::Previous, hub, rq, context),
@@ -2867,6 +2912,96 @@ impl View for Reader {
                     }
                 }
                 true
+            },
+            Event::Device(DeviceEvent::Finger { status: FingerStatus::Down, position, .. })
+                if self.state == State::Idle && self.focus.is_none() &&
+                   context.settings.frontlight && self.rect.includes(position) =>
+            {
+                let region = Region::from_point(position, self.rect,
+                                                context.settings.reader.strip_width,
+                                                context.settings.reader.corner_width);
+                match region {
+                    Region::Strip(Dir::West) => {
+                        self.light_adjust = Some(LightAdjust {
+                            side: LightAdjustSide::Intensity,
+                            start: position,
+                            initial_value: context.frontlight.levels().intensity,
+                        });
+                    },
+                    Region::Strip(Dir::East) if CURRENT_DEVICE.has_natural_light() => {
+                        self.light_adjust = Some(LightAdjust {
+                            side: LightAdjustSide::Warmth,
+                            start: position,
+                            initial_value: context.frontlight.levels().warmth,
+                        });
+                    },
+                    _ => {},
+                }
+                false
+            },
+            Event::Device(DeviceEvent::Finger { position, status: FingerStatus::Motion, id, .. })
+                if self.state == State::AdjustingLight(id) =>
+            {
+                if let Some(ref adj) = self.light_adjust {
+                    let rect_height = self.rect.height() as f32;
+                    let delta_y = adj.start.y - position.y;
+                    let delta_pct = (delta_y as f32 / rect_height) * 100.0;
+                    let new_value = (adj.initial_value + delta_pct).clamp(0.0, 100.0);
+                    match adj.side {
+                        LightAdjustSide::Intensity => context.frontlight.set_intensity(new_value),
+                        LightAdjustSide::Warmth => context.frontlight.set_warmth(new_value),
+                    }
+                }
+                true
+            },
+            Event::Device(DeviceEvent::Finger { position, status: FingerStatus::Motion, id, .. })
+                if self.state == State::Idle && self.light_adjust.is_some() =>
+            {
+                let tap_jitter = mm_to_px(6.0, CURRENT_DEVICE.dpi);
+                if let Some(ref adj) = self.light_adjust {
+                    let dy = (position.y - adj.start.y).abs() as f32;
+                    let dx = (position.x - adj.start.x).abs() as f32;
+                    if dy > tap_jitter && dy > dx {
+                        self.state = State::AdjustingLight(id);
+                        let rect_height = self.rect.height() as f32;
+                        let delta_y = adj.start.y - position.y;
+                        let delta_pct = (delta_y as f32 / rect_height) * 100.0;
+                        let new_value = (adj.initial_value + delta_pct).clamp(0.0, 100.0);
+                        match adj.side {
+                            LightAdjustSide::Intensity => context.frontlight.set_intensity(new_value),
+                            LightAdjustSide::Warmth => context.frontlight.set_warmth(new_value),
+                        }
+                        return true;
+                    }
+                }
+                false
+            },
+            Event::Device(DeviceEvent::Finger { status: FingerStatus::Up, id, .. })
+                if self.state == State::AdjustingLight(id) =>
+            {
+                self.state = State::Idle;
+                self.suppress_next_gesture = true;
+                if context.settings.frontlight {
+                    context.settings.frontlight_levels = context.frontlight.levels();
+                }
+                if let Some(ref adj) = self.light_adjust {
+                    let levels = context.frontlight.levels();
+                    let (label, value) = match adj.side {
+                        LightAdjustSide::Intensity => ("Brightness", levels.intensity),
+                        LightAdjustSide::Warmth => ("Warmth", levels.warmth),
+                    };
+                    let notif = Notification::new(format!("{}: {:.0}%", label, value),
+                                                  hub, rq, context);
+                    self.children.push(Box::new(notif) as Box<dyn View>);
+                }
+                self.light_adjust = None;
+                true
+            },
+            Event::Device(DeviceEvent::Finger { status: FingerStatus::Up, .. })
+                if self.state == State::Idle && self.light_adjust.is_some() =>
+            {
+                self.light_adjust = None;
+                false
             },
             Event::Device(DeviceEvent::Finger { position, status: FingerStatus::Motion, id, .. }) if self.state == State::Selection(id) => {
                 let mut nearest_word = None;
@@ -3272,6 +3407,7 @@ impl View for Reader {
                 true
             },
             Event::Gesture(GestureEvent::HoldFingerShort(center, id)) if self.rect.includes(center) => {
+                self.light_adjust = None;
                 if self.focus.is_some() {
                     return true;
                 }

@@ -10,3 +10,5 @@ path = "src/main.rs"
 
 [dependencies]
 plato-core = { path = "../core" }
+log = "0.4"
+env_logger = "0.11"

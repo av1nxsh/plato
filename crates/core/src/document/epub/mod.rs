@@ -6,6 +6,7 @@ use fxhash::FxHashMap;
 use zip::ZipArchive;
 use percent_encoding::percent_decode_str;
 use anyhow::{Error, format_err};
+use crate::color::Color;
 use crate::framebuffer::Pixmap;
 use crate::helpers::{Normalize, decode_entities};
 use crate::document::{Document, Location, TextLocation, TocEntry, BoundedText, chapter_from_uri};
@@ -392,6 +393,7 @@ impl EpubDocument {
             let loop_context = LoopContext::default();
             let mut draw_state = DrawState {
                 position: rect.min,
+                dialogue_color: self.engine.dialogue_color,
                 .. Default::default()
             };
 
@@ -909,6 +911,11 @@ impl Document for EpubDocument {
 
     fn set_ignore_document_css(&mut self, ignore: bool) {
         self.ignore_document_css = ignore;
+        self.cache.clear();
+    }
+
+    fn set_dialogue_color(&mut self, color: Option<Color>) {
+        self.engine.set_dialogue_color(color);
         self.cache.clear();
     }
 

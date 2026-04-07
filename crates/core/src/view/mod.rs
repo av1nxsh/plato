@@ -42,6 +42,7 @@ pub mod calculator;
 pub mod sketch;
 pub mod touch_events;
 pub mod rotation_values;
+pub mod battery_stats_view;
 
 use std::ops::{Deref, DerefMut};
 use std::time::{Instant, Duration};
@@ -364,6 +365,7 @@ pub enum Event {
     Back,
     Quit,
     WakeUp,
+    BluetoothDevices(Vec<(String, String)>),
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -436,6 +438,8 @@ pub enum ViewId {
     TableOfContents,
     MessageNotif(Id),
     SubMenu(u8),
+    BluetoothDeviceMenu,
+    BatteryStatsView,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -508,6 +512,7 @@ pub enum EntryKind {
 pub enum EntryId {
     About,
     SystemInfo,
+    BatteryStats,
     LoadLibrary(usize),
     Load(PathBuf),
     Flush,
@@ -566,6 +571,11 @@ pub enum EntryId {
     ToggleInverted,
     ToggleDithered,
     ToggleWifi,
+    ToggleBluetooth,
+    BluetoothDialog,
+    ScanBluetoothDevices,
+    ConnectBluetoothDevice(String),
+    PairBluetoothDevice(String, String),
     Rotate(i8),
     Launch(AppCmd),
     SetPenSize(i32),

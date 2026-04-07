@@ -100,6 +100,13 @@ pub struct Settings {
     pub keyboard_layout: String,
     pub frontlight: bool,
     pub wifi: bool,
+    pub bluetooth: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bluetooth_device_address: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bluetooth_key_map: BTreeMap<u16, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bluetooth_saved_devices: BTreeMap<String, String>,
     pub inverted: bool,
     pub sleep_cover: bool,
     pub auto_share: bool,
@@ -345,6 +352,8 @@ pub struct ReaderSettings {
     pub line_height: f32,
     pub continuous_fit_to_width: bool,
     pub ignore_document_css: bool,
+    pub dialogue_color_enabled: bool,
+    pub dialogue_color: Color,
     pub dithered_kinds: FxHashSet<String>,
     pub paragraph_breaker: ParagraphBreakerSettings,
     pub refresh_rate: RefreshRateSettings,
@@ -460,6 +469,8 @@ impl Default for ReaderSettings {
             line_height: DEFAULT_LINE_HEIGHT,
             continuous_fit_to_width: true,
             ignore_document_css: false,
+            dialogue_color_enabled: false,
+            dialogue_color: Color::Rgb(0x6B, 0x5B, 0x8D),
             dithered_kinds: ["cbz", "png", "jpg", "jpeg"].iter().map(|k| k.to_string()).collect(),
             paragraph_breaker: ParagraphBreakerSettings::default(),
             refresh_rate: RefreshRateSettings::default(),
@@ -528,6 +539,28 @@ impl Default for Settings {
             keyboard_layout: "English".to_string(),
             frontlight: true,
             wifi: false,
+            bluetooth: false,
+            bluetooth_device_address: None,
+            bluetooth_key_map: {
+                let mut m = BTreeMap::new();
+                // D-pad (8BitDo Zero 2 keyboard mode)
+                m.insert(18, "backward".to_string());    // D-Left = KEY_E
+                m.insert(33, "forward".to_string());     // D-Right = KEY_F
+                m.insert(46, "dpad-up".to_string());     // D-Up = KEY_C
+                m.insert(32, "dpad-down".to_string());   // D-Down = KEY_D
+                // D-pad (generic arrow keys for other BT keyboards)
+                m.insert(105, "backward".to_string());   // KEY_LEFT
+                m.insert(106, "forward".to_string());    // KEY_RIGHT
+                m.insert(103, "dpad-up".to_string());    // KEY_UP
+                m.insert(108, "dpad-down".to_string());  // KEY_DOWN
+                // Face buttons (8BitDo Zero 2 keyboard mode)
+                m.insert(34, "gamepad-a".to_string());   // A = KEY_G
+                m.insert(36, "gamepad-b".to_string());   // B = KEY_J
+                m.insert(35, "gamepad-x".to_string());   // X = KEY_H
+                m.insert(23, "gamepad-y".to_string());   // Y = KEY_I
+                m
+            },
+            bluetooth_saved_devices: BTreeMap::new(),
             inverted: false,
             sleep_cover: true,
             auto_share: false,

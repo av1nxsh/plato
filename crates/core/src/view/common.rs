@@ -94,6 +94,8 @@ pub fn toggle_main_menu(view: &mut dyn View, rect: Rectangle, enable: Option<boo
                                                   EntryId::About),
                                EntryKind::Command("System Info".to_string(),
                                                   EntryId::SystemInfo),
+                               EntryKind::Command("Battery Stats".to_string(),
+                                                  EntryId::BatteryStats),
                                EntryKind::Separator,
                                EntryKind::CheckBox("Invert Colors".to_string(),
                                                    EntryId::ToggleInverted,
@@ -111,6 +113,18 @@ pub fn toggle_main_menu(view: &mut dyn View, rect: Rectangle, enable: Option<boo
 
         entries.push(EntryKind::Command("Reboot".to_string(), EntryId::Reboot));
         entries.push(EntryKind::Command("Quit".to_string(), EntryId::Quit));
+
+        if CURRENT_DEVICE.has_bluetooth() {
+            let mut bt_index = 5;
+            entries.insert(bt_index, EntryKind::CheckBox("Enable Bluetooth".to_string(),
+                                                          EntryId::ToggleBluetooth,
+                                                          context.settings.bluetooth));
+            bt_index += 1;
+            if context.settings.bluetooth {
+                entries.insert(bt_index, EntryKind::Command("Bluetooth Devices".to_string(),
+                                                             EntryId::BluetoothDialog));
+            }
+        }
 
         if CURRENT_DEVICE.has_page_turn_buttons() {
             let button_scheme = context.settings.button_scheme;
