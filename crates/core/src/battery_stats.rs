@@ -3,7 +3,7 @@ use serde::{Serialize, Deserialize};
 use crate::helpers::{load_json, save_json};
 
 const BATTERY_STATS_PATH: &str = "battery-stats.json";
-const MAX_DAYS: usize = 7;
+const MAX_DAYS: usize = 30;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -80,6 +80,14 @@ impl BatteryStats {
     pub fn today(&self) -> Option<&DayRecord> {
         let today = Local::now().naive_local().date().format("%Y-%m-%d").to_string();
         self.days.last().filter(|d| d.date == today)
+    }
+
+    pub fn day_count(&self) -> usize {
+        self.days.len()
+    }
+
+    pub fn day_at(&self, index: usize) -> Option<&DayRecord> {
+        self.days.get(index)
     }
 
     fn prune(&mut self) {

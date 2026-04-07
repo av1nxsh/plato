@@ -1,22 +1,28 @@
 use chrono::Timelike;
 use crate::battery_stats::{BatteryEvent, BatteryEventKind};
 use crate::device::CURRENT_DEVICE;
-use crate::geom::{Point, Rectangle, CornerSpec};
+use crate::geom::{Point, Rectangle, CornerSpec, CycleDir};
 use crate::view::icon::Icon;
 use crate::view::{View, Event, Hub, Bus, RenderQueue, RenderData};
 use crate::view::{Id, ID_FEEDER, SMALL_BAR_HEIGHT};
 use crate::framebuffer::{Framebuffer, UpdateMode};
-use crate::font::{Fonts, font_from_style, NORMAL_STYLE};
+use crate::font::{Fonts, font_from_style, NORMAL_STYLE, MD_SIZE};
 use crate::unit::scale_by_dpi;
 use crate::color::{BLACK, WHITE, GRAY07, GRAY12, GRAY13};
 use crate::context::Context;
 
-const GRAPH_MARGIN_LEFT: f32 = 56.0;
+const GRAPH_MARGIN_LEFT: f32 = 48.0;
 const GRAPH_MARGIN_RIGHT: f32 = 20.0;
-const GRAPH_MARGIN_TOP: f32 = 68.0;
-const GRAPH_MARGIN_BOTTOM: f32 = 44.0;
+const GRAPH_MARGIN_TOP: f32 = 52.0;
+const GRAPH_MARGIN_BOTTOM: f32 = 36.0;
 const DATA_POINT_RADIUS: i32 = 3;
 const LINE_RADIUS: f32 = 1.5;
+
+fn format_date_label(date_str: &str) -> String {
+    chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
+        .map(|d| d.format("Battery \u{2014} %B %-d, %Y").to_string())
+        .unwrap_or_else(|_| format!("Battery \u{2014} {}", date_str))
+}
 
 pub struct BatteryStatsView {
     id: Id,
@@ -24,6 +30,7 @@ pub struct BatteryStatsView {
     children: Vec<Box<dyn View>>,
     events: Vec<BatteryEvent>,
     date_label: String,
+    day_index: usize,
 }
 
 impl BatteryStatsView {
@@ -31,22 +38,39 @@ impl BatteryStatsView {
         let id = ID_FEEDER.next();
         let mut children = Vec::new();
         let dpi = CURRENT_DEVICE.dpi;
-        let small_height = scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32;
-        let dx = (rect.width() as i32 - small_height) / 2;
-        let dy = small_height / 4;
+        let icon_height = scale_by_dpi(2.0 * SMALL_BAR_HEIGHT / 3.0, dpi) as i32;
+
+        // Back button (centered).
+        let dx = (rect.width() as i32 - icon_height) / 2;
+        let dy = icon_height / 4;
         let icon_rect = rect![rect.min.x + dx, rect.min.y + dy,
-                              rect.min.x + dx + small_height, rect.min.y + dy + small_height];
+                              rect.min.x + dx + icon_height, rect.min.y + dy + icon_height];
         let icon = Icon::new("back", icon_rect, Event::Back)
-                       .corners(Some(CornerSpec::Uniform(small_height / 2)));
+                       .corners(Some(CornerSpec::Uniform(icon_height / 2)));
         children.push(Box::new(icon) as Box<dyn View>);
 
-        let events = context.battery_stats.today()
-            .map(|d| d.events.clone())
-            .unwrap_or_default();
+        // Left arrow.
+        let arrow_rect = rect![rect.min.x + dy, rect.min.y + dy,
+                               rect.min.x + dy + icon_height, rect.min.y + dy + icon_height];
+        let left_arrow = Icon::new("arrow-left", arrow_rect, Event::Page(CycleDir::Previous))
+                             .corners(Some(CornerSpec::Uniform(icon_height / 2)));
+        children.push(Box::new(left_arrow) as Box<dyn View>);
 
-        let date_label = chrono::Local::now()
-            .format("Battery \u{2014} %B %-d, %Y")
-            .to_string();
+        // Right arrow.
+        let arrow_rect = rect![rect.max.x - dy - icon_height, rect.min.y + dy,
+                               rect.max.x - dy, rect.min.y + dy + icon_height];
+        let right_arrow = Icon::new("arrow-right", arrow_rect, Event::Page(CycleDir::Next))
+                              .corners(Some(CornerSpec::Uniform(icon_height / 2)));
+        children.push(Box::new(right_arrow) as Box<dyn View>);
+
+        let day_count = context.battery_stats.day_count();
+        let day_index = day_count.saturating_sub(1);
+
+        let (events, date_label) = if let Some(day) = context.battery_stats.day_at(day_index) {
+            (day.events.clone(), format_date_label(&day.date))
+        } else {
+            (Vec::new(), "Battery \u{2014} No Data".to_string())
+        };
 
         rq.add(RenderData::new(id, rect, UpdateMode::Full));
 
@@ -56,6 +80,7 @@ impl BatteryStatsView {
             children,
             events,
             date_label,
+            day_index,
         }
     }
 }
@@ -72,8 +97,37 @@ fn capacity_to_y(capacity: f32, graph_rect: &Rectangle) -> i32 {
 }
 
 impl View for BatteryStatsView {
-    fn handle_event(&mut self, _evt: &Event, _hub: &Hub, _bus: &mut Bus, _rq: &mut RenderQueue, _context: &mut Context) -> bool {
-        false
+    fn handle_event(&mut self, evt: &Event, _hub: &Hub, _bus: &mut Bus, rq: &mut RenderQueue, context: &mut Context) -> bool {
+        match *evt {
+            Event::Page(dir) => {
+                let day_count = context.battery_stats.day_count();
+                if day_count == 0 {
+                    return true;
+                }
+                match dir {
+                    CycleDir::Previous => {
+                        if self.day_index > 0 {
+                            self.day_index -= 1;
+                        }
+                    },
+                    CycleDir::Next => {
+                        if self.day_index < day_count - 1 {
+                            self.day_index += 1;
+                        }
+                    },
+                }
+                if let Some(day) = context.battery_stats.day_at(self.day_index) {
+                    self.events = day.events.clone();
+                    self.date_label = format_date_label(&day.date);
+                } else {
+                    self.events.clear();
+                    self.date_label = "Battery \u{2014} No Data".to_string();
+                }
+                rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+                true
+            },
+            _ => false,
+        }
     }
 
     fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, fonts: &mut Fonts) {
@@ -98,7 +152,7 @@ impl View for BatteryStatsView {
                           self.rect.max.x - mr, self.rect.max.y - mb];
 
         // Draw horizontal grid lines and Y-axis labels (0%, 25%, 50%, 75%, 100%).
-        let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
+        let font = font_from_style(fonts, &MD_SIZE, dpi);
         for i in 0..=4 {
             let pct = i as f32 * 25.0;
             let y = capacity_to_y(pct, &graph);
@@ -122,7 +176,7 @@ impl View for BatteryStatsView {
         fb.draw_rectangle(&axis_rect, BLACK);
 
         // Draw vertical grid lines and X-axis labels (0:00, 6:00, 12:00, 18:00, 24:00).
-        let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
+        let font = font_from_style(fonts, &MD_SIZE, dpi);
         for i in 0..=4 {
             let hour = i * 6;
             let x = graph.min.x + (hour as f32 / 24.0 * graph.width() as f32) as i32;
@@ -224,15 +278,25 @@ impl View for BatteryStatsView {
 
     fn resize(&mut self, rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let dpi = CURRENT_DEVICE.dpi;
-        let small_height = scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32;
-        let dx = (rect.width() as i32 - small_height) / 2;
-        let dy = small_height / 4;
+        let icon_height = scale_by_dpi(2.0 * SMALL_BAR_HEIGHT / 3.0, dpi) as i32;
+        let dy = icon_height / 4;
+
+        // Back button (centered).
+        let dx = (rect.width() as i32 - icon_height) / 2;
         let icon_rect = rect![rect.min.x + dx, rect.min.y + dy,
-                              rect.min.x + dx + small_height, rect.min.y + dy + small_height];
+                              rect.min.x + dx + icon_height, rect.min.y + dy + icon_height];
         self.children[0].resize(icon_rect, hub, rq, context);
-        for i in 1..self.children.len() {
-            self.children[i].resize(rect, hub, rq, context);
-        }
+
+        // Left arrow.
+        let arrow_rect = rect![rect.min.x + dy, rect.min.y + dy,
+                               rect.min.x + dy + icon_height, rect.min.y + dy + icon_height];
+        self.children[1].resize(arrow_rect, hub, rq, context);
+
+        // Right arrow.
+        let arrow_rect = rect![rect.max.x - dy - icon_height, rect.min.y + dy,
+                               rect.max.x - dy, rect.min.y + dy + icon_height];
+        self.children[2].resize(arrow_rect, hub, rq, context);
+
         self.rect = rect;
         rq.add(RenderData::new(self.id, self.rect, UpdateMode::Full));
     }
