@@ -66,7 +66,7 @@ const POWER_INPUTS: [&str; 3] = ["/dev/input/by-path/platform-bd71828-pwrkey.6.a
 const KOBO_UPDATE_BUNDLE: &str = "/mnt/onboard/.kobo/KoboRoot.tgz";
 
 const CLOCK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
-const BATTERY_REFRESH_INTERVAL: Duration = Duration::from_secs(299);
+const BATTERY_REFRESH_INTERVAL: Duration = Duration::from_secs(600);
 const AUTO_SUSPEND_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const SUSPEND_WAIT_DELAY: Duration = Duration::from_secs(15);
 const PREPARE_SUSPEND_WAIT_DELAY: Duration = Duration::from_secs(3);
