@@ -157,6 +157,7 @@ fn resume(id: TaskId, tasks: &mut Vec<Task>, view: &mut dyn View, hub: &Sender<E
             context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
             BatteryEventKind::Resume,
         );
+        context.battery_stats.flush();
         if context.settings.frontlight {
             let levels = context.settings.frontlight_levels;
             context.frontlight.set_warmth(levels.warmth);
@@ -193,6 +194,7 @@ fn power_off(view: &mut dyn View, history: &mut Vec<HistoryItem>, updating: &mut
         context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
         BatteryEventKind::PowerOff,
     );
+    context.battery_stats.flush();
     let (tx, _rx) = mpsc::channel();
     view.handle_event(&Event::Back, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), context);
     while let Some(mut item) = history.pop() {
@@ -419,6 +421,7 @@ pub fn run() -> Result<(), Error> {
         context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
         BatteryEventKind::PowerOn,
     );
+    context.battery_stats.flush();
 
     while let Ok(evt) = rx.recv() {
         match evt {
@@ -672,6 +675,7 @@ pub fn run() -> Result<(), Error> {
                     context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
                     BatteryEventKind::Suspend,
                 );
+                context.battery_stats.flush();
                 wait_for_all(&mut updating, &mut context);
                 let path = Path::new(SETTINGS_PATH);
                 save_toml(&context.settings, path).map_err(|e| error!("Can't save settings: {:#}", e)).ok();
@@ -1312,6 +1316,8 @@ pub fn run() -> Result<(), Error> {
             context.settings.frontlight_levels = context.frontlight.levels();
         }
     }
+
+    context.battery_stats.flush();
 
     if let Some(cancel) = bt_cancel.take() {
         info!("Exiting: cancelling Bluetooth input thread");
