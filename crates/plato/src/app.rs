@@ -151,12 +151,12 @@ fn schedule_task(id: TaskId, event: Event, delay: Duration, hub: &Sender<Event>,
 
 fn resume(id: TaskId, tasks: &mut Vec<Task>, view: &mut dyn View, hub: &Sender<Event>, rq: &mut RenderQueue, context: &mut Context,
           raw_sender: &Sender<InputEvent>, bt_cancel: &mut Option<Arc<AtomicBool>>, bt_wake: &Arc<AtomicBool>) {
+    info!("Resume from {:?}", id);
     if id == TaskId::Suspend {
         tasks.retain(|task| task.id != TaskId::Suspend);
-        context.battery_stats.record(
-            context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
-            BatteryEventKind::Resume,
-        );
+        let cap = context.battery.capacity().map(|v| v[0]).unwrap_or(0.0);
+        context.battery_stats.record(cap, BatteryEventKind::Resume);
+        info!("Resume: battery {:.0}%", cap);
         if context.settings.frontlight {
             let levels = context.settings.frontlight_levels;
             context.frontlight.set_warmth(levels.warmth);
@@ -434,6 +434,7 @@ pub fn run() -> Result<(), Error> {
                         } else if tasks.iter().any(|task| task.id == TaskId::Suspend) {
                             resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context, &raw_sender, &mut bt_cancel, &bt_wake);
                         } else {
+                            info!("Suspend triggered: power button");
                             view.handle_event(&Event::Suspend, &tx, &mut bus, &mut rq, &mut context);
                             let interm = Intermission::new(context.fb.rect(), IntermKind::Suspend, &context);
                             rq.add(RenderData::new(interm.id(), *interm.rect(), UpdateMode::Full));
@@ -456,18 +457,20 @@ pub fn run() -> Result<(), Error> {
                         tx.send(Event::ToggleFrontlight).ok();
                     },
                     DeviceEvent::CoverOn => {
+                        let in_suspend_task = tasks.iter().any(|task| task.id == TaskId::PrepareSuspend || task.id == TaskId::Suspend);
+                        info!("CoverOn (covered={}, sleep_cover={}, in_suspend={}, shared={})",
+                              context.covered, context.settings.sleep_cover, in_suspend_task, context.shared);
                         if context.covered {
                            continue;
                         }
 
                         context.covered = true;
 
-                        if !context.settings.sleep_cover || context.shared ||
-                           tasks.iter().any(|task| task.id == TaskId::PrepareSuspend ||
-                                                   task.id == TaskId::Suspend) {
+                        if !context.settings.sleep_cover || context.shared || in_suspend_task {
                             continue;
                         }
 
+                        info!("Suspend triggered: cover closed");
                         view.handle_event(&Event::Suspend, &tx, &mut bus, &mut rq, &mut context);
                         let interm = Intermission::new(context.fb.rect(), IntermKind::Suspend, &context);
                         rq.add(RenderData::new(interm.id(), *interm.rect(), UpdateMode::Full));
@@ -476,6 +479,9 @@ pub fn run() -> Result<(), Error> {
                         view.children_mut().push(Box::new(interm) as Box<dyn View>);
                     },
                     DeviceEvent::CoverOff => {
+                        let in_suspend_task = tasks.iter().any(|task| task.id == TaskId::PrepareSuspend || task.id == TaskId::Suspend);
+                        info!("CoverOff (covered={}, sleep_cover={}, in_suspend={}, shared={})",
+                              context.covered, context.settings.sleep_cover, in_suspend_task, context.shared);
                         if !context.covered {
                            continue;
                         }
@@ -515,6 +521,7 @@ pub fn run() -> Result<(), Error> {
                         }
                     },
                     DeviceEvent::Plug(power_source) => {
+                        info!("Plug: source={:?}, plugged_was={}, covered={}", power_source, context.plugged, context.covered);
                         if context.plugged {
                             continue;
                         }
@@ -557,7 +564,8 @@ pub fn run() -> Result<(), Error> {
 
                         tx.send(Event::BatteryTick).ok();
                     },
-                    DeviceEvent::Unplug(..) => {
+                    DeviceEvent::Unplug(power_source) => {
+                        info!("Unplug: source={:?}, plugged_was={}, shared={}", power_source, context.plugged, context.shared);
                         if !context.plugged {
                             continue;
                         }
@@ -654,6 +662,7 @@ pub fn run() -> Result<(), Error> {
                     continue;
                 }
                 if let Ok(v) = context.battery.capacity().map(|v| v[0]) {
+                    info!("CheckBattery sample: capacity={:.0}%", v);
                     context.battery_stats.record(v, BatteryEventKind::Sample);
                     if v < context.settings.battery.power_off {
                         power_off(view.as_mut(), &mut history, &mut updating, &mut context);
@@ -668,10 +677,10 @@ pub fn run() -> Result<(), Error> {
             },
             Event::PrepareSuspend => {
                 tasks.retain(|task| task.id != TaskId::PrepareSuspend);
-                context.battery_stats.record(
-                    context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
-                    BatteryEventKind::Suspend,
-                );
+                let cap = context.battery.capacity().map(|v| v[0]).unwrap_or(0.0);
+                info!("PrepareSuspend: battery {:.0}%, wifi={}, bluetooth={}",
+                      cap, context.settings.wifi, context.settings.bluetooth);
+                context.battery_stats.record(cap, BatteryEventKind::Suspend);
                 wait_for_all(&mut updating, &mut context);
                 let path = Path::new(SETTINGS_PATH);
                 save_toml(&context.settings, path).map_err(|e| error!("Can't save settings: {:#}", e)).ok();
@@ -712,12 +721,23 @@ pub fn run() -> Result<(), Error> {
                     });
                 }
                 let before = Local::now();
+                let cap_before = context.battery.capacity().map(|v| v[0]).unwrap_or(0.0);
                 println!("{}", before.format("Went to sleep on %B %-d, %Y at %H:%M:%S."));
-                Command::new("scripts/suspend.sh")
-                        .status()
-                        .ok();
+                info!("Calling suspend.sh (battery {:.0}%)", cap_before);
+                match Command::new("scripts/suspend.sh").status() {
+                    Ok(s) if s.success() => {},
+                    Ok(s) => warn!("suspend.sh exited with non-zero status: {}", s),
+                    Err(e) => error!("suspend.sh failed to spawn: {:#}", e),
+                }
                 let after = Local::now();
+                let cap_after = context.battery.capacity().map(|v| v[0]).unwrap_or(0.0);
+                let duration = (after - before).num_seconds();
                 println!("{}", after.format("Woke up on %B %-d, %Y at %H:%M:%S."));
+                info!("Returned from suspend.sh: slept {}s, battery {:.0}% -> {:.0}% (delta {:+.1}%)",
+                      duration, cap_before, cap_after, cap_after - cap_before);
+                if duration < 1 {
+                    warn!("suspend.sh returned almost immediately ({}s) — device likely did not actually enter S3 suspend (held wakelock or driver issue)", duration);
+                }
                 Command::new("scripts/resume.sh")
                         .status()
                         .ok();
@@ -1283,6 +1303,8 @@ pub fn run() -> Result<(), Error> {
                 }
                 let seconds = 60.0 * context.settings.auto_suspend;
                 if inactive_since.elapsed() > Duration::from_secs_f32(seconds) {
+                    info!("Suspend triggered: auto-suspend after {:.1} min idle",
+                          inactive_since.elapsed().as_secs_f32() / 60.0);
                     view.handle_event(&Event::Suspend, &tx, &mut bus, &mut rq, &mut context);
                     let interm = Intermission::new(context.fb.rect(), IntermKind::Suspend, &context);
                     rq.add(RenderData::new(interm.id(), *interm.rect(), UpdateMode::Full));
