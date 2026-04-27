@@ -72,11 +72,13 @@ impl BookSummary {
 #[serde(default, rename_all = "kebab-case")]
 pub struct ReadingStats {
     pub sessions: Vec<ReadingSession>,
+    #[serde(skip)]
+    dirty: bool,
 }
 
 impl Default for ReadingStats {
     fn default() -> Self {
-        ReadingStats { sessions: Vec::new() }
+        ReadingStats { sessions: Vec::new(), dirty: false }
     }
 }
 
@@ -98,7 +100,14 @@ impl ReadingStats {
         }
         self.sessions.push(session);
         self.prune();
-        self.save();
+        self.dirty = true;
+    }
+
+    pub fn flush(&mut self) {
+        if self.dirty {
+            self.save();
+            self.dirty = false;
+        }
     }
 
     fn prune(&mut self) {
