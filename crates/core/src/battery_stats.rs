@@ -35,11 +35,13 @@ pub struct DayRecord {
 #[serde(default, rename_all = "kebab-case")]
 pub struct BatteryStats {
     pub days: Vec<DayRecord>,
+    #[serde(skip)]
+    dirty: bool,
 }
 
 impl Default for BatteryStats {
     fn default() -> Self {
-        BatteryStats { days: Vec::new() }
+        BatteryStats { days: Vec::new(), dirty: false }
     }
 }
 
@@ -52,6 +54,13 @@ impl BatteryStats {
         save_json(self, BATTERY_STATS_PATH)
             .map_err(|e| eprintln!("Can't save battery stats: {:#}", e))
             .ok();
+    }
+
+    pub fn flush(&mut self) {
+        if self.dirty {
+            self.save();
+            self.dirty = false;
+        }
     }
 
     pub fn record(&mut self, capacity: f32, kind: BatteryEventKind) {
@@ -74,7 +83,7 @@ impl BatteryStats {
         }
 
         self.prune();
-        self.save();
+        self.dirty = true;
     }
 
     pub fn today(&self) -> Option<&DayRecord> {
