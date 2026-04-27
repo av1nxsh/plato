@@ -193,6 +193,7 @@ fn power_off(view: &mut dyn View, history: &mut Vec<HistoryItem>, updating: &mut
         context.battery.capacity().map(|v| v[0]).unwrap_or(0.0),
         BatteryEventKind::PowerOff,
     );
+    context.reading_stats.flush();
     let (tx, _rx) = mpsc::channel();
     view.handle_event(&Event::Back, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), context);
     while let Some(mut item) = history.pop() {
@@ -1312,6 +1313,8 @@ pub fn run() -> Result<(), Error> {
             context.settings.frontlight_levels = context.frontlight.levels();
         }
     }
+
+    context.reading_stats.flush();
 
     if let Some(cancel) = bt_cancel.take() {
         info!("Exiting: cancelling Bluetooth input thread");
